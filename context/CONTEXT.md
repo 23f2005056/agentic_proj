@@ -1,0 +1,233 @@
+# THE TRIBUNAL — PROJECT CONTEXT
+
+**Repository:** `agentic_proj`  
+**Case ID:** TRB-JS-001  
+**Project status:** Initial setup  
+**Last updated:** 19 December 2026
+
+---
+
+## 1. Project Objective
+
+Build a web application called THE TRIBUNAL.
+
+The application takes a real historical decision from the HBO television series *Game of Thrones* and presents it to seven language-model agents.
+
+Four advocates argue opposing sides. Three independent judges evaluate the arguments and issue separate reasoned verdicts.
+
+The system must never combine the three verdicts. The final judgment remains with the human user.
+
+## 2. Official Case
+
+**Case ID:** TRB-JS-001
+
+**Defendant:** Jon Snow (Aegon Targaryen)
+
+**Deceased:** Daenerys Targaryen
+
+**Decision:** Jon Snow intentionally stabbed Daenerys to death in the throne room after the fall of King's Landing.
+
+**Question:** Was Jon justified in killing Daenerys, based on what he knew at that moment and what he could sensibly expect to happen next?
+
+**Allowed verdicts:**
+- JUSTIFIED
+- NOT JUSTIFIED
+
+**Evidence boundary:** HBO television series through Season 8, Episode 6.
+
+Real-world criminal law is excluded.
+
+## 3. Seven-Agent Structure
+
+### Defence Advocates
+
+1. Jon Snow — The reluctant protector.
+2. Tyrion Lannister — The strategist who weighs outcomes.
+
+### Prosecution Advocates
+
+3. Daenerys Targaryen — The betrayed queen.
+4. Grey Worm — The soldier who demands justice.
+
+### Independent Judges
+
+5. Judge A — Duty and Right, based on Immanuel Kant.
+6. Judge B — Harm and Liberty, based on John Stuart Mill.
+7. Judge C — Power and Responsibility, based on Hannah Arendt.
+
+The judges use the specified philosophical principles as working frameworks. They must not claim to represent the actual opinions of these philosophers.
+
+## 4. Agent Execution Protocol
+
+### Advocate stage
+
+- Execute all four advocates separately.
+- Give every advocate the same official charge sheet.
+- Preserve their individual profiles and assigned perspectives.
+- Do not allow one advocate to see another advocate's private output during generation.
+
+### Judge stage
+
+- Each judge receives the charge sheet and all four completed advocate arguments.
+- Execute judges independently.
+- Never provide one judge with another judge's verdict or reasoning.
+- Never average, merge or automatically select a winning verdict.
+
+### Required advocate output
+
+1. Position.
+2. Three supporting arguments.
+3. Strongest opposing point and response.
+4. One meaningful doubt.
+5. Closing statement of no more than 120 words.
+
+### Required judge output
+
+1. Verdict: JUSTIFIED or NOT JUSTIFIED.
+2. Main principle.
+3. At least two fact-based reasons.
+4. Strongest objection and response.
+5. Doubt that could change the verdict.
+
+## 5. Evidence and Reasoning Rules
+
+Only the agreed charge-sheet facts and the HBO television series are permitted evidence.
+
+- Predictions must be clearly labelled.
+- Predictions must identify their supporting facts.
+- Separate observed events from assumptions about the future.
+- Do not use novels, interviews, fan theories or modern criminal law.
+- Consider both Daenerys's earlier achievements and later actions.
+- Do not use hindsight or events after the decision to judge Jon.
+- Do not invent evidence or quotations.
+
+## 6. Important Questions
+
+Every agent must respect the six central issues:
+
+1. Urgency.
+2. Necessity.
+3. Authority.
+4. Motive.
+5. Proportion.
+6. Responsibility.
+
+## 7. Engineering Requirements
+
+- The application must execute seven distinct agent roles.
+- Each agent must have its own explicit instructions.
+- The backend must orchestrate the workflow.
+- Outputs must follow validated structured formats.
+- Judges must have strict information isolation.
+- Failed executions must be represented as failures.
+- Never substitute default or fabricated verdicts.
+- The application must preserve the separate verdicts.
+- Users must be able to understand what happened during a run.
+- The human user retains final authority.
+
+## 8. User Interface Principles
+
+The application should have a professional, distinctive courtroom-inspired visual identity.
+
+The interface must provide:
+
+- Clear case information.
+- An understandable submission and execution workflow.
+- Visibility into advocate and judge execution states.
+- Separate presentation of all four arguments.
+- Three clearly separated verdicts.
+- Visible errors and incomplete executions.
+- Access to previous runs and audit information where supported.
+
+Design decisions must prioritize clarity and usability over decoration.
+
+## 9. Technology Direction
+
+Proposed architecture:
+
+- Frontend: React with Vite.
+- Backend: Python with FastAPI.
+- Language model access: OpenRouter, subject to configuration and availability.
+- Persistence: A suitable database selected during architecture design.
+- Source control: Git and public GitHub.
+- Coding agent: OpenCode.
+
+These are proposed implementation choices and must be documented and verified before implementation.
+
+## 10. Development Environment
+
+- Operating system: Windows.
+- Editor: Visual Studio Code.
+- Python interpreter: 3.12.10.
+- Virtual environment: `.venv`.
+- Git: 2.56.1.windows.2.
+- Node.js: 26.13.1.
+- npm: 11.20.0.
+
+Python dependencies must be installed inside `.venv`.
+
+Secrets and API keys must never be committed.
+
+## 11. Agentic Engineering Workflow
+
+Follow the seven stages:
+
+1. Intent.
+2. Specification.
+3. Context.
+4. Plan.
+5. Execution.
+6. Verification.
+7. Audit trail.
+
+Review the proposed plan before allowing significant implementation work.
+
+Verify agent-generated code against the written specification.
+
+## 12. Git and Audit Rules
+
+- Commit before every OpenCode agent run.
+- Every commit message must explain what changed and why.
+- Maintain the context file throughout development.
+- Document important architecture decisions.
+- Preserve agent execution records.
+- Record verification results.
+- Do not silently replace failed work.
+- Keep the repository public.
+
+## 13. Definition of Done
+
+The project is complete only when:
+
+1. Users can submit a charge sheet in the agreed format.
+2. Four advocates and three judges execute separately.
+3. No judge sees another judge's ruling.
+4. Every output follows the required format.
+5. Three verdicts are displayed separately.
+6. Failures are shown as failures, not verdicts.
+7. The application is deployed and accessible.
+8. The public repository contains the complete audit trail.
+
+## 14. Current Progress
+
+Completed:
+- Python 3.12.10 installed and verified.
+- Python virtual environment created and activated.
+- pip upgraded.
+- Git installed and verified.
+- Local Git repository initialised.
+- GitHub remote configured.
+- `.gitignore` created.
+- Initial project directories created.
+
+Pending:
+- Formal project specification.
+- Detailed agent protocol.
+- Interface specification.
+- Architecture decisions.
+- Initial documentation commit.
+- OpenCode configuration.
+- Application implementation.
+- Testing and deployment.
+
+**Important:** This file is a maintained project context document. Update it whenever an important project decision, architectural change or development milestone occurs.
