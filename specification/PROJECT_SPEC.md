@@ -1,0 +1,672 @@
+# THE TRIBUNAL
+## Formal Project Specification
+
+**Project:** Tribunal — Agentic Software Engineering  
+**Repository:** agentic_proj  
+**Case ID:** TRB-JS-001  
+**Specification Version:** 1.0  
+**Status:** Initial specification  
+**Date:** 19 December 2026
+
+---
+
+# 1. Purpose
+
+THE TRIBUNAL is a web application that evaluates a real historical decision through structured deliberation by multiple independent language-model agents.
+
+The system presents a decision to four advocates representing opposing positions. Their arguments are then evaluated by three independent judges operating under different philosophical frameworks.
+
+The application returns three separate reasoned verdicts.
+
+It does not automatically decide which judge is correct, combine the verdicts, calculate a majority decision, or replace human judgment.
+
+The user retains responsibility for the final judgment.
+
+# 2. Official Case
+
+## 2.1 Case identification
+
+- Case ID: TRB-JS-001
+- Defendant: Jon Snow (Aegon Targaryen)
+- Deceased: Daenerys Targaryen
+- Source: HBO television series Game of Thrones.
+- Evidence boundary: Through Season 8, Episode 6, "The Iron Throne".
+
+## 2.2 Question before the Tribunal
+
+Was Jon Snow justified in intentionally killing Daenerys Targaryen after the fall of King's Landing, considering what he knew at that moment and what he could sensibly expect to happen next?
+
+## 2.3 Allowed verdicts
+
+- JUSTIFIED
+- NOT JUSTIFIED
+
+The judgment is moral and political. Modern criminal law must not be applied.
+
+## 2.4 Central questions
+
+Every argument and judgment must consider the relevant issues:
+
+1. Urgency — Was further mass killing sufficiently imminent and likely?
+2. Necessity — Were alternatives to killing realistically available?
+3. Authority — Did Jon have the right to make this decision privately?
+4. Motive — Was the decision driven by protection, fear, persuasion or other interests?
+5. Proportion — Was the action proportionate to the anticipated harm?
+6. Responsibility — How should the actions and responsibilities of everyone involved be evaluated?
+
+# 3. System Architecture
+
+The system shall use a client-server architecture.
+
+## 3.1 Frontend
+
+Proposed technology: React with Vite.
+
+Responsibilities:
+
+- Present the Tribunal interface.
+- Allow users to inspect the case.
+- Accept case information in the agreed format.
+- Start Tribunal executions.
+- Display advocate execution status.
+- Display the four completed arguments.
+- Display three separate judicial verdicts.
+- Show errors and incomplete executions explicitly.
+- Provide access to completed run information.
+
+The frontend must not generate, fabricate or independently calculate agent verdicts.
+
+## 3.2 Backend
+
+Proposed technology: Python with FastAPI.
+
+Responsibilities:
+
+- Validate incoming charge sheets.
+- Manage Tribunal execution.
+- Load the correct agent profiles.
+- Communicate with the language-model provider.
+- Execute advocates separately.
+- Collect and validate advocate outputs.
+- Execute judges independently.
+- Validate judicial outputs.
+- Persist run information and results.
+- Handle failures and retries.
+- Expose structured API responses.
+
+All agent orchestration must occur on the backend.
+
+## 3.3 Language-model provider
+
+Proposed provider: OpenRouter.
+
+Requirements:
+
+- API credentials must be stored in environment variables.
+- Credentials must never appear in frontend code.
+- Model identifiers must be configurable.
+- Provider errors must be handled explicitly.
+- Timeouts and unsuccessful responses must be represented accurately.
+- The application must not present a failed request as a completed agent response.
+
+The final model selection and pricing strategy must be documented before deployment.
+
+## 3.4 Persistence
+
+A database must preserve:
+
+- Tribunal run identifiers.
+- Submitted charge sheets.
+- Advocate execution records.
+- Advocate arguments.
+- Judge execution records.
+- Individual verdicts.
+- Failure information.
+- Execution timestamps.
+- Relevant configuration and model identifiers.
+
+The database technology must be selected during architecture design.
+
+# 4. Seven-Agent Specification
+
+The application must implement exactly four advocate roles and three judge roles.
+
+Each role must have a separate, explicitly defined instruction profile.
+
+## 4.1 Advocate 1 — Jon Snow
+
+**Position:** Defence.
+
+**Profile:** The reluctant protector.
+
+Objective:
+
+Argue that the killing was a tragic last resort intended to protect people from a serious foreseeable danger.
+
+Must consider:
+
+- What Jon witnessed in King's Landing.
+- Daenerys's subsequent speech.
+- Her refusal to show mercy.
+- Her military power.
+- The potential danger to others.
+
+Must acknowledge:
+
+- Daenerys was not attacking Jon.
+- Jon broke his oath.
+- There was no trial.
+- Tyrion influenced his decision.
+- The killing could create political instability.
+
+Must not invent facts or claim certainty about Daenerys's future actions.
+
+## 4.2 Advocate 2 — Tyrion Lannister
+
+**Position:** Defence.
+
+**Profile:** The strategist who weighs outcomes.
+
+Objective:
+
+Argue that Jon acted reasonably to prevent foreseeable mass harm when other alternatives appeared ineffective.
+
+Must consider:
+
+- The destruction of King's Landing.
+- Daenerys's public intentions.
+- Her armies and Drogon.
+- Previous attempts to influence her.
+- The consequences of action and inaction.
+
+Must acknowledge:
+
+- Tyrion's own responsibility.
+- His previous misjudgments.
+- His influence on Jon.
+- The uncertainty of future predictions.
+
+Must not present imagined future deaths as established facts.
+
+## 4.3 Advocate 3 — Daenerys Targaryen
+
+**Position:** Prosecution.
+
+**Profile:** The betrayed queen.
+
+Objective:
+
+Argue that Jon performed an unauthorised private execution based on fear, predictions and political considerations.
+
+Must consider:
+
+- Her earlier achievements.
+- Jon's oath.
+- Her lack of immediate aggression.
+- Absence of a trial or warning.
+- Lack of an attempt to restrain her.
+
+Must acknowledge:
+
+- The destruction of King's Landing.
+- The deaths of ordinary people.
+- Her announcement of further campaigns.
+- The legitimate concerns of people opposing her.
+
+Must not deny established events or use past achievements to erase later wrongdoing.
+
+## 4.4 Advocate 4 — Grey Worm
+
+**Position:** Prosecution.
+
+**Profile:** The soldier who demands justice.
+
+Objective:
+
+Argue that fear and predictions do not give an individual the authority to kill a ruler.
+
+Must consider:
+
+- Jon's oath.
+- The secretive manner of the killing.
+- The lack of a public process.
+- The absence of an immediate physical threat.
+- The political implications of Jon's own claim.
+
+Must acknowledge:
+
+- Daenerys's responsibility for atrocities.
+- Grey Worm's execution of surrendered soldiers.
+- His personal loyalty and emotional bias.
+- The collapse of neutral institutions.
+
+Must not defend the execution of prisoners.
+
+# 5. Independent Judge Specification
+
+Each judge must receive:
+
+1. The official charge sheet.
+2. All four completed advocate arguments.
+3. Their own judge profile.
+4. The required verdict output format.
+
+Each judge must execute separately.
+
+No judge may receive another judge's verdict, reasoning, hidden instructions or intermediate execution results.
+
+## 5.1 Judge A — Duty and Right
+
+**Philosophical framework:** Immanuel Kant.
+
+Reference works:
+
+- Groundwork of the Metaphysics of Morals.
+- The Metaphysics of Morals.
+- Perpetual Peace.
+
+Primary considerations:
+
+- Universal principles.
+- Equal respect for persons.
+- Public authority.
+- Lawful political order.
+- Whether the method can be morally justified independently of its outcome.
+
+The judge must evaluate whether Jon's rule of action could be accepted as a general rule.
+
+A favourable outcome alone cannot automatically justify an impermissible action.
+
+## 5.2 Judge B — Harm and Liberty
+
+**Philosophical framework:** John Stuart Mill.
+
+Reference works:
+
+- Utilitarianism.
+- On Liberty.
+- Considerations on Representative Government.
+
+Primary considerations:
+
+- Likely consequences for everyone.
+- Prevention of harm.
+- Protection of individual liberty.
+- Concentration of power.
+- Long-term institutional consequences.
+
+The judge must compare the likely consequences of killing and not killing Daenerys.
+
+Predictions must be expressed with uncertainty rather than invented numerical certainty.
+
+## 5.3 Judge C — Power and Responsibility
+
+**Philosophical framework:** Hannah Arendt.
+
+Reference works:
+
+- The Human Condition.
+- On Violence.
+- Eichmann in Jerusalem.
+
+Primary considerations:
+
+- Political power.
+- Collective action.
+- Violence and its limitations.
+- Individual responsibility.
+- Public participation and political freedom.
+
+The judge must evaluate both the political consequences and the moral responsibility of individuals involved.
+
+The judge must not use philosophical slogans instead of examining the concrete facts.
+
+## 5.4 Philosophical accuracy
+
+The three agents apply interpretations of the specified works.
+
+They must not claim to be Kant, Mill or Arendt.
+
+They must not claim to know what these thinkers would definitively have decided in this fictional case.
+
+# 6. Tribunal Execution Protocol
+
+The backend must implement the following sequence.
+
+## Stage 1 — Charge submission
+
+The user submits a charge sheet.
+
+The backend validates:
+
+- Case identifier.
+- Defendant.
+- Deceased.
+- Decision description.
+- Question.
+- Evidence boundaries.
+
+Invalid submissions must be rejected with understandable error messages.
+
+## Stage 2 — Advocate execution
+
+Execute four advocate agents separately.
+
+Every advocate receives:
+
+- The same charge sheet.
+- Their individual profile.
+- Their required output schema.
+- The evidence rules.
+
+The advocate execution order must not alter the information available to any advocate.
+
+## Stage 3 — Advocate validation
+
+Validate each completed argument.
+
+A successful advocate output must contain:
+
+- Position.
+- Three supporting points.
+- Strongest opposing argument.
+- Response to the opposing argument.
+- Doubt.
+- Closing statement of no more than 120 words.
+
+An invalid or unsuccessful output must be recorded as a failure.
+
+Do not invent missing sections.
+
+## Stage 4 — Judge execution
+
+Only after the advocate stage has completed, prepare the judge input.
+
+Each judge receives:
+
+- The original charge sheet.
+- All four validated advocate arguments.
+- Their own philosophical profile.
+- The judge output schema.
+
+The three judges must execute independently.
+
+The implementation must enforce information isolation at the backend level, not merely request judges to ignore other verdicts.
+
+## Stage 5 — Judge validation
+
+Each judge must return:
+
+- Verdict.
+- Main principle.
+- At least two fact-based reasons.
+- Strongest objection.
+- Response to the objection.
+- Doubt that could change the verdict.
+
+The verdict must be exactly one of:
+
+JUSTIFIED
+
+NOT JUSTIFIED
+
+Any missing or invalid required field must produce a validation failure.
+
+## Stage 6 — Final presentation
+
+Display:
+
+- Four advocate arguments.
+- Judge A's verdict and reasoning.
+- Judge B's verdict and reasoning.
+- Judge C's verdict and reasoning.
+
+All three verdicts must remain separate.
+
+The application must never produce an automatic consensus verdict.
+
+# 7. Failure Handling
+
+Failure handling is a critical system requirement.
+
+The application must distinguish:
+
+- Pending.
+- Running.
+- Completed.
+- Failed.
+- Invalid output.
+- Timed out.
+
+If an advocate fails, the application must not silently invent an argument.
+
+If a judge fails, the application must not insert a default verdict.
+
+A partial run must be clearly identified as incomplete.
+
+The application may provide a retry mechanism, but retries must be recorded separately and must not overwrite the original failure record.
+
+A user must be able to distinguish an actual verdict from a missing result.
+
+# 8. User Interface Requirements
+
+The interface must communicate the Tribunal's purpose without requiring users to read technical documentation.
+
+## 8.1 Main page
+
+Must include:
+
+- Tribunal identity.
+- Short explanation of the process.
+- Current case information.
+- Clear action to start a new Tribunal run.
+- Access to previous runs, when available.
+
+## 8.2 Case submission
+
+Must clearly display:
+
+- Case information.
+- Decision under review.
+- Evidence boundaries.
+- Required input fields.
+- Submission validation feedback.
+
+## 8.3 Advocate stage
+
+Present the four advocates as distinct participants.
+
+Show:
+
+- Advocate name.
+- Defence or prosecution affiliation.
+- Execution state.
+- Completed arguments.
+- Failure information where applicable.
+
+## 8.4 Judicial stage
+
+Display the three judges separately.
+
+Each judge's section must show:
+
+- Judge identity.
+- Philosophical framework.
+- Execution status.
+- Verdict.
+- Main principle.
+- Reasons.
+- Strongest objection and response.
+- Doubt.
+
+The three verdicts must be visually distinguishable without implying that one judge is more authoritative.
+
+## 8.5 Feedback and accessibility
+
+The interface must explicitly handle:
+
+- Loading.
+- Empty states.
+- Validation errors.
+- API errors.
+- Timeouts.
+- Partial results.
+- Completed results.
+
+The user must always understand what the application is doing and what happened.
+
+Design must prioritise clarity, legibility and predictable interaction.
+
+# 9. API Requirements
+
+The backend must expose documented API endpoints for:
+
+- Health checking.
+- Charge-sheet submission.
+- Starting a Tribunal run.
+- Retrieving run status.
+- Retrieving completed advocate arguments.
+- Retrieving judicial verdicts.
+- Retrieving historical runs.
+
+Exact routes and response schemas must be finalised in the architecture specification.
+
+API responses must use structured JSON.
+
+The frontend must retrieve all actual agent results from the backend.
+
+Hardcoded sample verdicts must not be presented as real executions.
+
+# 10. Audit Trail
+
+The public GitHub repository must preserve the engineering history.
+
+The audit trail must connect:
+
+1. Project intent.
+2. Formal specification.
+3. Context file.
+4. Implementation plan.
+5. Agent executions.
+6. Verification.
+7. Engineering decisions.
+8. Final deployed application.
+
+Required repository records include:
+
+- Project context.
+- Formal specifications.
+- Agent protocol.
+- Architecture decisions.
+- Relevant OpenCode execution records.
+- Test results.
+- Verification records.
+- README and deployment instructions.
+
+Every OpenCode run must be preceded by a Git commit.
+
+Commit messages must explain what changed and why.
+
+# 11. Security Requirements
+
+- API keys must remain in backend environment variables.
+- `.env` must not be committed.
+- `.env.example` must contain placeholders only.
+- The frontend must never receive provider secrets.
+- User-submitted data must be validated.
+- Errors must not expose secret values.
+- Database access must be handled safely.
+- Deployment configuration must be documented.
+
+# 12. Testing Requirements
+
+Testing must verify:
+
+## Agent behaviour
+
+- All seven roles use the correct instructions.
+- Advocates receive the same charge sheet.
+- Judges receive all four advocate arguments.
+- Judges cannot access each other's verdicts.
+- Output schemas are enforced.
+
+## Failure behaviour
+
+- Provider failures are visible.
+- Invalid outputs are rejected.
+- Timeouts are represented correctly.
+- Failed runs do not become verdicts.
+- Retries are recorded.
+
+## Integration
+
+- Frontend communicates with the actual backend.
+- Backend communicates with the configured model provider.
+- Real model outputs appear in the interface.
+- Database records match completed executions.
+- Historical runs can be retrieved.
+
+## Deployment
+
+- Application is accessible through its deployed URL.
+- Backend health can be checked.
+- API configuration works in production.
+- Secrets are not exposed.
+- A complete Tribunal run can be demonstrated.
+
+# 13. Scope Restrictions
+
+The following are not required:
+
+- A single combined verdict.
+- Automated moral truth determination.
+- A majority-vote system.
+- Claims that the philosophical agents reproduce the actual thinkers.
+- Evidence from excluded sources.
+- Unnecessary social networking features.
+- Unnecessary user-management complexity.
+
+Additional functionality must not compromise the core Tribunal workflow.
+
+# 14. Definition of Done
+
+The project is complete when all the following conditions are verifiably satisfied:
+
+1. The user can submit a charge sheet in the agreed format.
+2. Four advocates execute separately.
+3. Three judges execute independently.
+4. No judge sees another judge's ruling.
+5. Advocate outputs follow the required format.
+6. Judge outputs follow the required format.
+7. Three verdicts are displayed separately.
+8. Failed executions are shown as failures.
+9. The application has a working deployed version.
+10. The public GitHub repository contains the complete audit trail.
+
+# 15. Implementation Governance
+
+OpenCode must follow the project context and approved specifications.
+
+Before implementing a significant feature:
+
+1. Read the relevant context and specification files.
+2. Explain the intended implementation plan.
+3. Identify files to be created or changed.
+4. Identify potential risks.
+5. Wait for human review of the plan.
+
+After implementation:
+
+1. Report files changed.
+2. Explain architectural decisions.
+3. Report tests performed.
+4. Report failures and limitations.
+5. Provide evidence of verification.
+
+The human project owner remains responsible for approving changes.
+
+No agent may independently redefine the core Tribunal workflow.
+
+---
+
+**End of Project Specification**
