@@ -1,18 +1,25 @@
-"""API routes. Only the health check exists at the backend-foundation stage."""
+"""API routes. Only the health check exists at this stage."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+
+from app.db.session import DatabaseNotConfiguredError, check_database, get_engine
 
 router = APIRouter(prefix="/api")
 
 
 @router.get("/health")
-def health() -> dict[str, str]:
+def health(request: Request) -> dict[str, str]:
     """Liveness check (API_CONTRACT.md §7.1).
 
-    No database or provider is connected yet, so the database is reported as
-    "unavailable" rather than claiming a health that has not been checked.
-    No secrets, settings or paths are included.
+    The service is up whenever this returns. ``database`` is "ok" only if a
+    connection was actually made; it is "unavailable" when DATABASE_URL is not
+    configured or the database cannot be reached. No secrets, settings or
+    paths are included.
     """
-    return {"status": "ok", "database": "unavailable"}
+    try:
+        engine = get_engine(request.app)
+    except DatabaseNotConfiguredError:
+        engine = None
+    return {"status": "ok", "database": "ok" if check_database(engine) else "unavailable"}
