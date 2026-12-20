@@ -3,7 +3,7 @@
 **Project ID:** TRB-JS-001
 **Document:** Technical Architecture
 **Version:** 1.1
-**Status:** Approved baseline — reconciled with DECISIONS.md (ADR-001 to ADR-012); subject to actual implementation verification
+**Status:** Baseline (Milestone 1) — reconciled with DECISIONS.md (ADR-001 to ADR-012); pending final human review; subject to actual implementation verification
 
 ---
 
@@ -63,7 +63,7 @@ The frontend must not contain API keys, provider credentials, the access code or
 Responsibilities:
 
 - Receive and validate frontend requests.
-- Enforce the shared access code and the daily run limit (ADR-010).
+- Enforce the shared access code, canonical charge-sheet integrity, idempotency and the atomic daily run limit (ADR-010).
 - Load the agreed case specification.
 - Coordinate advocate executions.
 - Validate advocate outputs.
@@ -92,7 +92,7 @@ Each agent must have a distinct identity, role instructions and output requireme
 
 Execute the four advocates as separate agent calls, concurrently under bounded concurrency.
 
-Each advocate receives the agreed charge sheet, the evidence rules and its own role instructions.
+Each advocate receives the canonical charge sheet, the evidence rules and its own role instructions. The user's optional `notes` are never part of any agent input.
 
 Concurrency must not create shared state between advocates: each call has its own request context and its own input package.
 
@@ -104,8 +104,8 @@ After advocate validation, execute the three judges as separate agent calls, con
 
 Each judge receives an independently constructed input package containing:
 
-- The agreed charge sheet (the original snapshot).
-- The four validated advocate arguments (identical across all three packages).
+- The canonical charge sheet (the original snapshot).
+- The four validated advocate arguments (identical, and rendered byte-identically, across all three packages).
 - The evidence rules.
 - Its own judicial instructions.
 
@@ -144,7 +144,7 @@ Required considerations:
 - API key must remain server-side (`OPENROUTER_API_KEY`).
 - Model and provider are configurable.
 - Provider errors must be handled.
-- Timeouts must be handled.
+- Timeouts must be handled: `TRIBUNAL_AGENT_TIMEOUT_SECONDS` (default 120) bounds each provider request and ends the attempt as TIMED_OUT.
 - Actual model/provider information is recorded where available.
 - Failed calls must not be presented as successful agent outputs.
 
@@ -198,6 +198,8 @@ Protected endpoints require the `X-Tribunal-Access-Code` request header (ADR-010
 
 Long-running executions do not depend on a single short-lived HTTP request: run creation returns HTTP 202 with a run identifier, and the frontend polls the run-status endpoint (ADR-005, UI_SPEC.md §7.3).
 
+Run creation validates the access code and body, then performs the idempotency lookup, the daily quota count and the insert inside one PostgreSQL transaction guarded by an advisory transaction lock; background orchestration is scheduled only after commit (API_CONTRACT.md §5.2).
+
 ## 9. Execution State Management
 
 ### 9.1 Per-agent execution states
@@ -225,19 +227,25 @@ Each run maintains one of these states:
 - FAILED
 - INTERRUPTED
 
-Transitions:
+Transitions (authoritative table and settlement rule: specification/API_CONTRACT.md §8):
 
 ```
 CREATED → ADVOCATES_RUNNING → JUDGES_RUNNING → COMPLETED
 
 CREATED → FAILED                    (unrecoverable setup failure before execution)
-ADVOCATES_RUNNING → INCOMPLETE      (advocate attempt limit exhausted; no judges start)
-JUDGES_RUNNING → INCOMPLETE         (judge attempt limit exhausted; successful results remain)
-ADVOCATES_RUNNING / JUDGES_RUNNING / CREATED → INTERRUPTED   (process restart with unfinished executions)
-INCOMPLETE / INTERRUPTED → ADVOCATES_RUNNING or JUDGES_RUNNING   (eligible retry resumes the run)
+ADVOCATES_RUNNING → INCOMPLETE      (advocate stage settled with an unsuccessful advocate; judges never start)
+JUDGES_RUNNING → INCOMPLETE         (judge stage settled with an unsuccessful judge; successful results remain available)
+ADVOCATES_RUNNING / JUDGES_RUNNING / CREATED → INTERRUPTED   (startup reconciliation)
+INCOMPLETE / INTERRUPTED → ADVOCATES_RUNNING or JUDGES_RUNNING   (accepted retry or start)
 ```
 
-COMPLETED means all seven agents completed successfully and passed validation. COMPLETED and FAILED are terminal. An INCOMPLETE run may be resumed through an eligible retry, changing its run status to the appropriate running state. Recovery state is derived from agent statuses: if any advocate lacks a completed attempt the run resumes at ADVOCATES_RUNNING, otherwise at JUDGES_RUNNING.
+`INCOMPLETE` is a settled run state: automatic execution has stopped because required agent output is unsuccessful. An eligible manual retry may still exist; an accepted retry changes the run back to the appropriate running state (the stage of the requested agent). After two attempts for an agent no additional attempt is permitted within that run.
+
+COMPLETED means all four advocates and all three judges completed successfully and passed validation. COMPLETED and FAILED are final. INCOMPLETE and INTERRUPTED are settled and are resumed only through the retry endpoint while an agent remains eligible.
+
+Settlement: the orchestrator evaluates a run in a transaction that also writes the attempt's terminal status, holding a row lock on the run. When no attempt of the run is PENDING or RUNNING it moves the run to JUDGES_RUNNING (creating the three judge attempts), COMPLETED or INCOMPLETE as appropriate, so a run never stays in a running state with every attempt terminal. Provider timeouts bound every attempt, and an unexpected orchestration exception ends the attempt as FAILED (INTERNAL_ERROR) and still triggers settlement.
+
+Background dispatch happens after the database transaction that created the run or the retry attempt has committed. If orchestration cannot start before any agent record exists, the committed run is set to FAILED. If the four initial advocate PENDING records exist and dispatch of one call fails, only that attempt is set to FAILED (INTERNAL_ERROR, `completed_at`); the other advocate calls continue and the settlement rule applies only once all advocate attempts are terminal, so any unsuccessful advocate leaves the run INCOMPLETE with the judges not started. A committed retry/start attempt whose dispatch fails is set to FAILED (INTERNAL_ERROR) and settlement applies in the same transaction. Attempt and audit records are preserved. If the process ends before that handling completes, the startup sweep applies. No run stays CREATED and no attempt stays PENDING indefinitely (API_CONTRACT.md §7.3, §7.7, §8.3).
 
 A run must not be marked complete until all required stages have either completed or been explicitly recorded as failed.
 
@@ -249,17 +257,22 @@ The application must distinguish between:
 
 A retry must create a new execution record and preserve the original record.
 
-### 9.3 Interruption reconciliation (ADR-009)
+### 9.3 Interruption reconciliation (ADR-009, corrected)
 
 On backend startup, the application runs a reconciliation sweep:
 
-- Find executions left in RUNNING by a previous process.
-- Preserve their original execution records.
-- Mark them FAILED with error code PROCESS_INTERRUPTED and a safe message.
-- Set the parent run to INTERRUPTED if the workflow was not complete.
+- Run before the application accepts requests (lifespan startup); if the sweep fails, startup fails. The deployment runs a single backend instance, so every unfinished run and non-terminal attempt belongs to the previous process.
+- Inspect all runs in CREATED, ADVOCATES_RUNNING and JUDGES_RUNNING, including CREATED runs that have no agent execution record at all.
+- For unfinished executions from an earlier process: PENDING attempts and RUNNING attempts must be marked FAILED with error code PROCESS_INTERRUPTED and a safe message.
+- Preserve all existing completed outputs and original attempt records (terminal attempts are never modified).
+- Do not automatically replay an agent call.
+- Set affected unfinished runs to INTERRUPTED.
 - Retain all successfully completed outputs.
-- Permit recovery only through the approved retry policy.
+- Write audit events describing the interruption.
+- Settled INCOMPLETE runs must not be incorrectly classified as INTERRUPTED.
+- Permit recovery only through the retry endpoint within the two-attempt limit. A run with no execution record has its agents started through the same endpoint (attempt 1). The recovery table is in specification/API_CONTRACT.md §11.2.
 - Never mark an interrupted run as completed.
+- Ensure no run remains indefinitely stuck in an active state (CREATED, ADVOCATES_RUNNING or JUDGES_RUNNING) after reconciliation.
 
 ## 10. Security
 
@@ -275,6 +288,7 @@ On backend startup, the application runs a reconciliation sweep:
 - Avoid exposing sensitive internal errors to users; error responses use the standard envelope without stack traces.
 - Keep execution records free of credentials.
 - Do not trust model-generated content as system instructions.
+- Notes are untrusted, audit-only, permanently retained and readable by all holders of the access code; the UI warns users not to enter sensitive information.
 
 ## 11. Testing Strategy
 
@@ -298,27 +312,34 @@ Test:
 - Backend-to-provider communication (mocked by default; live test gated behind a configuration flag).
 - Complete advocate workflow.
 - Judge workflow using validated advocate outputs.
-- Persistence of execution records.
-- Retry behaviour.
+- Persistence of execution records and audit reconstruction from the database.
+- Retry behaviour and the settlement rule.
 - Access-code enforcement.
-- Daily run limit enforcement.
+- Canonical charge-sheet integrity (HTTP 422) and idempotency (same key/body, same key/different body).
+- Daily run limit enforcement, including concurrent creation requests against PostgreSQL.
+- Background-dispatch failure: no agent record yet (run FAILED); one initial advocate call (that attempt FAILED with INTERNAL_ERROR, other advocates continue, run INCOMPLETE only after all advocate attempts are terminal); retry/start (attempt FAILED with INTERNAL_ERROR, run settled).
+- Notes are stored for audit and never appear in any agent input.
 
 ### Critical isolation tests
 
 Verify that:
 
-1. All judges receive the same charge sheet.
+1. All judges receive the same canonical charge sheet.
 2. All judges receive the same four validated advocate arguments.
 3. Each judge receives only its own judicial profile.
 4. No judge receives another judge's output.
 5. One judge's failure does not overwrite another judge's result.
 6. No aggregate verdict is generated.
 
+### Manual semantic verification
+
+Structural validation does not prove factual or philosophical accuracy. The human review checklist in AGENT_PROTOCOL.md §15 is part of final acceptance.
+
 ### Failure and interruption tests
 
 Test provider errors, timeouts, invalid responses and incomplete executions.
 
-Test startup reconciliation: RUNNING executions become FAILED (PROCESS_INTERRUPTED), the run becomes INTERRUPTED, completed outputs survive, and an interrupted run is never marked completed.
+Test startup reconciliation: PENDING and RUNNING executions become FAILED (PROCESS_INTERRUPTED), CREATED runs without execution records become INTERRUPTED, the run becomes INTERRUPTED, completed outputs survive, no provider call is made, settled INCOMPLETE runs are untouched, and an interrupted run is never marked completed.
 
 ## 12. Deployment Architecture
 

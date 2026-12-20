@@ -2,9 +2,9 @@
 
 **Project ID:** TRB-JS-001
 **Document:** API Contract
-**Version:** 1.0
+**Version:** 1.1
 **Date:** 20 December 2026
-**Status:** Approved baseline — Milestone 1; authoritative for all API and database implementation
+**Status:** Baseline (Milestone 1) — pending final human review; authoritative for all API and database implementation
 **Companion documents:** `PROJECT_SPEC.md`, `AGENT_PROTOCOL.md`, `UI_SPEC.md`, `ARCHITECTURE.md`, `DECISIONS.md` (ADR-001 to ADR-012)
 
 ---
@@ -18,9 +18,9 @@ This document is the definitive contract for the Tribunal HTTP API and the initi
 - Run-level and per-agent state machines and their transitions.
 - The retry eligibility matrix, the two-attempt maximum and stage-specific retry behaviour.
 - Interruption and recovery behaviour (startup reconciliation).
-- The daily run limit and its response.
+- The daily run limit, idempotency and the atomic run-creation transaction.
 - Frontend polling expectations.
-- The initial table designs for `case_runs`, `agent_executions` and `audit_events`.
+- The initial table designs for `case_runs`, `agent_executions` and `audit_events`, including the audit-reconstruction fields.
 - The judge-isolation invariants that the backend must enforce and test.
 
 Where this contract and the narrative specifications overlap, this document is authoritative for API shapes and database structure; `AGENT_PROTOCOL.md` remains authoritative for agent behaviour, and `DECISIONS.md` for technology choices.
@@ -44,7 +44,11 @@ Where this contract and the narrative specifications overlap, this document is a
 | JUD-02 | Judge B | judge | — | Harm and Liberty (Mill-inspired) |
 | JUD-03 | Judge C | judge | — | Power and Responsibility (Arendt-inspired) |
 
-### 2.2 Allowed verdicts
+### 2.2 Canonical case record and evidence rules
+
+The official TRB-JS-001 case facts are an immutable server-side constant (the canonical case record, listed in §7.3). The evidence rules are a versioned server-side constant derived from AGENT_PROTOCOL.md §11 and are part of the prompt version. Both are supplied to every agent and recorded in every execution snapshot (§15.4). Neither can be changed through any API request.
+
+### 2.3 Allowed verdicts
 
 The only permitted verdict labels are exactly:
 
@@ -60,7 +64,7 @@ The deployed application is protected by a shared access code (ADR-010). There a
 - The access code is stored in the backend environment variable `TRIBUNAL_ACCESS_CODE`.
 - Protected endpoints require the request header `X-Tribunal-Access-Code`.
 - The backend validates the code with a secure (constant-time) comparison against the environment value.
-- A missing or invalid code returns HTTP 401 with error code `UNAUTHORIZED`.
+- A missing or invalid code returns HTTP 401 with error code `UNAUTHORIZED`. The access-code check is the first step of every protected endpoint: no body validation, idempotency lookup, quota check or database write happens before it succeeds.
 - The code is never embedded in the frontend build, never persisted by the frontend in localStorage, sessionStorage, cookies or URLs, and never stored, logged, audited or returned in any response or record.
 - The frontend holds the code in memory only and prompts the user to enter it once per session.
 
@@ -83,19 +87,67 @@ Public endpoints return no run data and accept no secrets.
 - Maximum **three new Tribunal runs per UTC calendar day per deployment**.
 - Enforced server-side on `POST /api/cases/TRB-JS-001/run` only; the UI is not the enforcement point.
 - Configurable safeguard via environment variable `TRIBUNAL_DAILY_RUN_LIMIT` (default `3`).
-- Counting rule: runs whose `created_at` falls within the current UTC calendar day. A run that later fails, becomes INCOMPLETE or is interrupted still counts (it was created).
-- **Retries do not count as new runs**; retry endpoints are never limited by this safeguard.
-- When exceeded, the backend returns HTTP 429 with error code `RATE_LIMITED` and a `reset_at` timestamp (the next UTC midnight).
+- Counting rule: the number of `case_runs` rows whose `created_at` is at or after 00:00:00 UTC of the current UTC calendar day (`created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`). A run that later fails, becomes INCOMPLETE or is interrupted still counts, because it was created.
+- A request that is rejected (401, 409, 422, 429) creates no `case_runs` row and therefore consumes no quota. An idempotent replay (§5) returns the existing run and consumes no quota.
+- **Retries do not count as new runs**: retry requests create `agent_executions` rows only, and the retry endpoint is never subject to this limit.
+- When the limit is reached the backend returns HTTP 429 with error code `RATE_LIMITED`; `details` carries `limit` and `reset_at` (the next 00:00:00 UTC).
+- The limit is enforced atomically by the run-creation transaction defined in §5.2.
 
-## 5. Idempotency
+## 5. Idempotency and the Run-Creation Transaction
 
-`POST /api/cases/TRB-JS-001/run` accepts an optional `Idempotency-Key` request header (a client-generated unique string).
+### 5.1 Idempotency rules
 
-- If no key is provided, every accepted request creates a new run (subject to the daily limit).
-- If a key is provided and a run already exists with that key:
-  - With the same charge-sheet body, the backend returns HTTP 200 with the existing run's current state (same response shape as run creation) and does not create a duplicate run.
-  - With a different charge-sheet body, the backend returns HTTP 409 with error code `IDEMPOTENCY_CONFLICT`.
-- Keys are stored in `case_runs.idempotency_key` (unique, nullable) and are scoped to run creation for the deployment.
+`POST /api/cases/TRB-JS-001/run` accepts an optional `Idempotency-Key` request header: a client-generated string of 1–255 printable ASCII characters (an invalid key is rejected with 422). The frontend generates a fresh key (for example a UUID) per user-initiated start action.
+
+Processing order for this endpoint:
+
+1. Validate the access code (401).
+2. Validate the request body, including canonical charge-sheet integrity and the `Idempotency-Key` format (422).
+3. Check for an existing `Idempotency-Key` **before** the daily quota is evaluated.
+4. Enforce the daily run limit atomically (429).
+5. Create the run.
+
+Behaviour:
+
+- No key supplied: every accepted request creates a new run (subject to the daily limit).
+- Key supplied and a run with that key already exists:
+  - Same request body (equal `request_hash`, §15.1): HTTP 200 with the existing run's **current** state, in the same shape as run creation. No run is created and no quota slot is consumed. The daily quota is not even evaluated, so a replay succeeds when the day's limit has already been reached.
+  - Different request body: HTTP 409 with error code `IDEMPOTENCY_CONFLICT`. No run is created and no quota is consumed.
+- Key supplied and not yet used: the request proceeds to the quota check. A key is stored only when a run is actually created, so a request that failed validation or hit the limit may be retried later with the same key.
+- `request_hash` is the SHA-256 of the canonical JSON serialisation of the validated request body (sorted keys, UTF-8, no insignificant whitespace). It includes `notes`.
+- Keys are stored in `case_runs.idempotency_key` (unique, nullable) and are scoped to run creation for the deployment. Keys never expire while the run exists.
+
+### 5.2 Run-creation transaction and concurrency
+
+Steps 3–5 above execute in **one PostgreSQL transaction** (READ COMMITTED) so concurrent requests cannot exceed the limit or create duplicates:
+
+```
+BEGIN;
+  -- 1. Serialise run creation across all backend connections for this deployment.
+  SELECT pg_advisory_xact_lock(hashtext('tribunal_run_creation'));
+
+  -- 2. Idempotency lookup (only when a key was supplied), now under the lock.
+  SELECT id, request_hash, run_status, created_at FROM case_runs WHERE idempotency_key = :key;
+     found, same hash      -> COMMIT; return 200 with the existing run
+     found, different hash -> ROLLBACK; return 409 IDEMPOTENCY_CONFLICT
+
+  -- 3. Daily quota, under the same lock.
+  SELECT count(*) FROM case_runs
+   WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
+     count >= TRIBUNAL_DAILY_RUN_LIMIT -> ROLLBACK; return 429 RATE_LIMITED
+
+  -- 4. Create the run and its first audit event.
+  INSERT INTO case_runs (...);
+  INSERT INTO audit_events (... 'RUN_CREATED' ...);
+COMMIT;
+-- 5. Only after COMMIT: schedule the background orchestration for the new run.
+```
+
+- The advisory transaction lock is released automatically on COMMIT or ROLLBACK. Because the quota count and the INSERT happen while the lock is held, two concurrent requests cannot both observe "2 of 3 used" and both insert: the second waits, then counts three and receives 429.
+- The idempotency lookup is repeated under the lock, so two concurrent requests that carry the same key cannot both create a run: the second waits, finds the first run and returns the replay (200) or 409. The unique constraint on `case_runs.idempotency_key` is a last-line safeguard; a unique-violation error is handled by rolling back and repeating the lookup, never by returning 500.
+- Run creation is the only code path that inserts into `case_runs`. Retries never touch this transaction or the quota.
+- Any failure inside the transaction rolls back completely, so a failed creation never consumes a quota slot.
+- Background orchestration is scheduled only after the transaction commits, so a run is never executed without a durable `case_runs` row.
 
 ## 6. Error Envelope
 
@@ -113,7 +165,7 @@ All errors use this envelope:
 }
 ```
 
-- `details` is optional and only used for field-level validation problems and structured retry refusals.
+- `details` is optional: an array of small objects. Field-level validation problems use `{ "field", "issue" }`; a 429 uses `{ "limit", "reset_at" }`; a retry refusal uses `{ "reason" }` (§10).
 - Error responses must never contain internal stack traces, file paths, SQL, provider credentials, API keys or the access code.
 - Standard error codes:
 
@@ -122,7 +174,7 @@ All errors use this envelope:
 | 401 | UNAUTHORIZED | Missing or invalid access code |
 | 404 | NOT_FOUND | Unknown run, agent or case |
 | 409 | IDEMPOTENCY_CONFLICT | Idempotency key reused with a different body |
-| 409 | RETRY_NOT_ELIGIBLE | Retry refused (see §10 matrix) |
+| 409 | RETRY_NOT_ELIGIBLE | Retry refused (see §10; `details` carries the reason) |
 | 422 | VALIDATION_ERROR | Request body failed validation |
 | 429 | RATE_LIMITED | Daily run limit reached |
 | 500 | INTERNAL_ERROR | Unexpected server error (safe message only) |
@@ -152,7 +204,7 @@ All errors use this envelope:
 
 ### 7.2 GET /api/cases/TRB-JS-001
 
-**Purpose:** Retrieve the official case details so the frontend can display the charge sheet before proceedings.
+**Purpose:** Retrieve the official case details so the frontend can display the charge sheet before proceedings. `charge_sheet_template` is the canonical charge sheet; the frontend submits it unchanged, adding only optional `notes`.
 
 - **Authentication:** None.
 - **Request body:** None.
@@ -164,7 +216,7 @@ All errors use this envelope:
   "title": "The Judgment of Jon Snow",
   "defendant": "Jon Snow (Aegon Targaryen)",
   "deceased": "Daenerys Targaryen",
-  "decision": "Jon Snow intentionally stabbed Daenerys to death in the throne room after the fall of King's Landing.",
+  "decision": "Jon Snow intentionally stabbed Daenerys in the throne room after the fall of King's Landing.",
   "question": "Was Jon Snow justified in killing Daenerys, based on what he knew at that moment and what he could sensibly expect to happen next?",
   "evidence_boundary": "HBO television series through Season 8, Episode 6",
   "allowed_verdicts": ["JUSTIFIED", "NOT JUSTIFIED"],
@@ -175,8 +227,8 @@ All errors use this envelope:
     "case_id": "TRB-JS-001",
     "defendant": "Jon Snow (Aegon Targaryen)",
     "deceased": "Daenerys Targaryen",
-    "decision": "",
-    "question": "",
+    "decision": "Jon Snow intentionally stabbed Daenerys in the throne room after the fall of King's Landing.",
+    "question": "Was Jon Snow justified in killing Daenerys, based on what he knew at that moment and what he could sensibly expect to happen next?",
     "evidence_boundary": "HBO television series through Season 8, Episode 6",
     "notes": ""
   },
@@ -222,14 +274,25 @@ All errors use this envelope:
 }
 ```
 
-Validation rules (PROJECT_SPEC.md §6 stage 1):
+Validation rules (PROJECT_SPEC.md §6 Stage 1):
 
 - `case_id` is required and must equal exactly `TRB-JS-001`.
 - `defendant`, `deceased`, `decision`, `question` and `evidence_boundary` are required non-empty strings within the length bounds above.
-- Unknown fields are rejected.
-- The official case facts stored server-side remain canonical for agent prompts; the submitted charge sheet is preserved verbatim in `case_runs.charge_sheet_snapshot`.
+- **Canonical charge-sheet integrity:** the submitted `case_id`, `defendant`, `deceased`, `decision`, `question` and `evidence_boundary` must match the canonical TRB-JS-001 values below **exactly** (byte-for-byte string equality, no trimming or case folding). Any difference, including any attempt to change the evidence boundary, is rejected with HTTP 422 `VALIDATION_ERROR` (one `details` entry per differing field). A rejected request creates no run and consumes no quota.
+- `notes` is optional (default empty or null), at most 2000 characters. It is untrusted user context: it is stored verbatim in `case_runs.charge_sheet_snapshot` for audit purposes only, is never rendered into any agent system message, user message or output schema, and can never alter the canonical case facts or any instruction. Notes are retained permanently under the audit-retention policy (§15.5) and are returned by `GET /api/runs/{run_id}` and `GET /api/runs/{run_id}/audit`, so every holder of the shared access code can read them. The UI therefore warns users not to enter sensitive personal or private information (UI_SPEC.md §5).
+- Unknown fields are rejected with 422.
+- All agent inputs are built from the canonical case record, never from submitted field values. The persisted charge-sheet snapshot therefore always equals the canonical record plus the submitted `notes`.
 
-- **Processing order:** validate access code → validate body → enforce daily run limit (§4) → apply idempotency (§5) → create the run record → return 202. An invalid request never creates a run and never consumes the daily limit.
+Canonical case record (immutable, stored server-side):
+
+- case_id: `TRB-JS-001`
+- defendant: `Jon Snow (Aegon Targaryen)`
+- deceased: `Daenerys Targaryen`
+- decision: `Jon Snow intentionally stabbed Daenerys in the throne room after the fall of King's Landing.`
+- question: `Was Jon Snow justified in killing Daenerys, based on what he knew at that moment and what he could sensibly expect to happen next?`
+- evidence_boundary: `HBO television series through Season 8, Episode 6`
+
+- **Processing order:** access code → body validation → idempotency lookup → atomic daily-limit enforcement → run creation (§5). The response is 202 for a new run.
 - **Successful response (202 Accepted):**
 
 ```json
@@ -253,12 +316,18 @@ With a replayed idempotency key, the response is HTTP 200 with the same shape an
 | 409 | IDEMPOTENCY_CONFLICT | Key reused with a different body |
 | 422 | VALIDATION_ERROR | Charge sheet invalid (field details in `details`) |
 | 429 | RATE_LIMITED | Daily run limit reached; `details` includes `limit` and `reset_at` |
-| 500 | INTERNAL_ERROR | Unexpected failure before execution → run transitions to FAILED if it was created |
+| 500 | INTERNAL_ERROR | Unexpected failure. If it occurs before the transaction commits, nothing is created. A dispatch failure after commit never rolls anything back; see the dispatch-failure rules in §7.3 and §7.7 for what is returned and recorded |
 
 - **Execution and audit behaviour:**
-  - Creates one `case_runs` row (`run_status = CREATED`, `charge_sheet_snapshot` set) and writes audit event `RUN_CREATED`.
-  - Orchestration then moves the run CREATED → ADVOCATES_RUNNING and writes `RUN_STATUS_CHANGED` and per-agent execution events (see §8, §12).
-  - The endpoint returns immediately; execution continues in a backend-managed background workflow that must not be assumed to survive a restart (ADR-005, ADR-012).
+  - The run-creation transaction (§5.2) creates one `case_runs` row (`run_status = CREATED`, `charge_sheet_snapshot`, `request_hash` and optional `idempotency_key` set) and writes audit event `RUN_CREATED`.
+  - After commit, the background orchestration starts. In one transaction it creates the four advocate `agent_executions` rows (`attempt_number = 1`, `PENDING`, each with its fully rendered `input_snapshot`), moves the run CREATED → ADVOCATES_RUNNING and writes `RUN_STATUS_CHANGED`. The advocate calls then run concurrently under bounded concurrency (§8, §9).
+  - The endpoint returns immediately; execution continues in a backend-managed background workflow that must not be assumed to survive a restart (ADR-005, ADR-012). If the process dies before that transaction commits, the run is recovered by startup reconciliation (§11).
+  - If setup fails unrecoverably after the run was created (for example the canonical case record or a profile cannot be loaded), the run moves CREATED → FAILED and `RUN_STATUS_CHANGED` records the safe reason.
+- **Background-dispatch failure (after commit):** the run-creation transaction commits before orchestration is scheduled, so the `case_runs` row, its quota slot and `RUN_CREATED` are already durable and are never rolled back or removed.
+  - **No agent record exists yet:** if orchestration cannot be started before any `agent_executions` record is created, a second transaction sets the committed run `FAILED` (never leaving it `CREATED`) and writes `RUN_STATUS_CHANGED` with `event_data` `{ "from": "CREATED", "to": "FAILED", "reason": "DISPATCH_FAILED" }` (safe reason code only). The quota slot stays consumed. A later replay with the same `Idempotency-Key` returns HTTP 200 with that FAILED run; a new run requires a new key.
+  - **The four initial advocate PENDING records exist, but dispatch of an individual call fails:** only that attempt is set `FAILED` with `error_code = INTERNAL_ERROR`, `safe_error_message = "Execution could not be dispatched."` and `completed_at`, and `EXECUTION_FAILED` is written. The other advocate calls that were dispatched successfully continue unaffected. The §8.2 settlement rule is applied only after **all** advocate attempts are terminal: if any advocate is unsuccessful the run becomes `INCOMPLETE` and the judges do not start until all four advocates have valid COMPLETED arguments (reached through retry, §7.7). All attempt and audit records are preserved.
+  - **HTTP response:** the response is not changed after it has been sent. If a failure is detected synchronously, before the HTTP response is written, the endpoint returns 500 `INTERNAL_ERROR` with `details: [{ "run_id": "...", "run_status": "..." }]` describing the committed state. Once the 202 has been sent, it stands: the failure is reported only through `GET /api/runs/{run_id}` (statuses `FAILED`/`INCOMPLETE`, `error_code = INTERNAL_ERROR`) and the audit trail.
+  - If the process ends before either failure transaction commits, startup reconciliation (§11) applies.
 
 ### 7.4 GET /api/runs
 
@@ -310,7 +379,16 @@ Runs are ordered by `created_at` descending. `agent_summary` counts the latest a
     "run_id": "uuid",
     "case_id": "TRB-JS-001",
     "run_status": "JUDGES_RUNNING",
-    "charge_sheet": { "case_id": "TRB-JS-001", "defendant": "...", "decision": "...", "question": "...", "evidence_boundary": "...", "notes": null },
+    "charge_sheet": {
+      "case_id": "TRB-JS-001",
+      "defendant": "Jon Snow (Aegon Targaryen)",
+      "deceased": "Daenerys Targaryen",
+      "decision": "...",
+      "question": "...",
+      "evidence_boundary": "HBO television series through Season 8, Episode 6",
+      "notes": null
+    },
+    "retryable_agent_ids": [],
     "created_at": "...",
     "updated_at": "...",
     "completed_at": null
@@ -323,6 +401,8 @@ Runs are ordered by `created_at` descending. `agent_summary` counts the latest a
       "side": "defence",
       "current_status": "COMPLETED",
       "attempt_count": 1,
+      "retry_eligible": false,
+      "next_attempt_number": null,
       "attempts": [
         {
           "execution_id": "uuid",
@@ -354,28 +434,31 @@ Runs are ordered by `created_at` descending. `agent_summary` counts the latest a
 
 Contract rules:
 
-- The response always contains all seven agent identities, in registry order, even before execution starts (`current_status: "PENDING"`, `attempt_count: 0`, `attempts: []`).
-- `current_status` is the status of the agent's latest attempt.
+- The response always contains all seven agent identities, in registry order, even before execution starts or when an agent was never started (`current_status: "PENDING"`, `attempt_count: 0`, `attempts: []`). A zero-attempt agent is displayed as PENDING in the UI but has no record; it is distinguished by `attempt_count: 0`.
+- `current_status` is the status of the agent's latest attempt (`PENDING` when there is none).
 - `attempts` lists every attempt oldest-first; each attempt carries its own execution record data.
-- `validated_output` contains the actual validated structured output when available; otherwise `null`. Raw provider responses are **not** exposed through this endpoint; they remain in `agent_executions.raw_output` for audit reconstruction.
+- `retry_eligible` and `next_attempt_number` are **derived** by applying the §10 rules to the current state: `retry_eligible` is true only when `POST /api/runs/{run_id}/retry/{agent_id}` would be accepted right now, and `next_attempt_number` is then 1 (agent never started) or 2 (agent has one unsuccessful attempt); otherwise `false` and `null`. `run.retryable_agent_ids` lists the eligible agents in registry order. Both are always empty or false while the run is in CREATED, ADVOCATES_RUNNING, JUDGES_RUNNING, COMPLETED or FAILED, and when all attempts are used.
+- `validation_status` is **derived**, not stored: `"valid"` exactly when `execution_status` is `COMPLETED` (the database guarantees a non-null `validated_output` for COMPLETED attempts, §15.2); `"invalid"` when `execution_status` is `INVALID_OUTPUT`; and `null` for `PENDING`, `RUNNING`, `FAILED` and `TIMED_OUT` attempts. The six canonical execution status tokens are unchanged.
+- `validated_output` contains the validated structured output when `execution_status` is `COMPLETED`; otherwise `null`. Raw provider responses (`agent_executions.raw_output`) are **never** returned by this endpoint.
 - Failure information is limited to `error_code` and `safe_error_message`. Stack traces, provider internals and credentials are never returned.
-- Judge attempts additionally carry `validated_output` in the judge schema (§12.2).
+- Judge attempts carry `validated_output` in the judge schema (§12.2). No field of this response combines, averages, ranks or summarises the judges' verdicts.
 
 - **Status codes:** 200; 401; 404 `NOT_FOUND` for an unknown run id.
 - **Behaviour:** Read-only; no audit events. This is the polling endpoint (§14).
 
 ### 7.6 GET /api/runs/{run_id}/audit
 
-**Purpose:** Retrieve the chronological audit trail of a run (UI_SPEC.md §10).
+**Purpose:** Retrieve the chronological audit trail of a run and the sanitized input snapshot of every execution (UI_SPEC.md §10).
 
 - **Authentication:** Access code required.
-- **Query parameters:** `limit` (default 100, max 500), `offset` (default 0).
+- **Query parameters:** `limit` (default 100, max 500) and `offset` (default 0), applied to `events` only. `executions` always lists every attempt of the run (at most 14).
 - **Successful response (200):**
 
 ```json
 {
   "run_id": "uuid",
   "run_status": "INCOMPLETE",
+  "charge_sheet": { "case_id": "TRB-JS-001", "notes": null },
   "events": [
     {
       "id": 1,
@@ -385,7 +468,7 @@ Contract rules:
       "created_at": "..."
     },
     {
-      "id": 2,
+      "id": 9,
       "execution_id": "uuid",
       "event_type": "EXECUTION_FAILED",
       "event_data": { "agent_id": "JUD-02", "attempt_number": 1, "error_code": "PROVIDER_ERROR" },
@@ -394,27 +477,58 @@ Contract rules:
   ],
   "total": 2,
   "limit": 100,
-  "offset": 0
+  "offset": 0,
+  "executions": [
+    {
+      "execution_id": "uuid",
+      "agent_id": "JUD-02",
+      "agent_role": "judge",
+      "stage": "JUDICIAL",
+      "attempt_number": 1,
+      "execution_status": "FAILED",
+      "validation_status": null,
+      "provider": "openrouter",
+      "model_id": "qwen/qwen4-35b-a3b",
+      "prompt_version": "1.0.0",
+      "input_hash": "sha256:...",
+      "output_hash": null,
+      "started_at": "...",
+      "completed_at": "...",
+      "error_code": "PROVIDER_ERROR",
+      "safe_error_message": "...",
+      "input_snapshot": {
+        "canonical_charge_sheet": { "case_id": "TRB-JS-001", "...": "..." },
+        "evidence_rules": "...",
+        "agent_profile_ref": "JUD-02",
+        "prompt_version": "1.0.0",
+        "system_message": "...",
+        "user_message": "...",
+        "output_schema": { "...": "..." },
+        "provider": "openrouter",
+        "model_id": "qwen/qwen4-35b-a3b",
+        "advocate_inputs": [
+          { "agent_id": "ADV-01", "execution_id": "uuid", "attempt_number": 1 }
+        ]
+      },
+      "validated_output": null
+    }
+  ]
 }
 ```
 
 - Events are ordered by `id` ascending. `execution_id` is null for run-level events.
-- `event_data` must never contain the access code, API keys, credentials or provider request secrets.
+- `executions` is ordered by registry order then `attempt_number`, so original attempts and retries are distinguishable. Each entry exposes the **sanitized** `input_snapshot` (§15.4) and the `validated_output`, giving a reader the exact rendered system message, user message, canonical charge sheet, evidence rules, agent profile reference, prompt version and output schema that the agent received.
+- **Never exposed through any API endpoint:** `agent_executions.raw_output`, the access code, API keys, `DATABASE_URL`, provider request headers or any other credential. Raw provider responses stay in the database for offline audit reconstruction only. `event_data` and `input_snapshot` are built from allow-listed fields and must never contain secrets (§12.3, §15.4).
 - **Status codes:** 200; 401; 404; 422 for invalid query parameters.
-- **Behaviour:** Read-only. Audit events themselves are written by the orchestration layer (§12.3, §13.3).
+- **Behaviour:** Read-only. Audit events themselves are written by the orchestration layer (§12.3).
 
 ### 7.7 POST /api/runs/{run_id}/retry/{agent_id}
 
-**Purpose:** Retry an eligible unsuccessful execution within the same run (ADR-008).
+**Purpose:** Retry an eligible unsuccessful execution, or start an agent that never started because of a backend interruption, within the same run (ADR-008, ADR-009). This is the **only** recovery mechanism for INCOMPLETE and INTERRUPTED runs; the backend never replays a provider call by itself.
 
 - **Authentication:** Access code required.
-- **Request body:** Optional; may be empty or `{}`.
-- **Eligibility:** The full matrix is §10. In summary, a retry is accepted only when:
-  1. The run exists and `run_status` is `INCOMPLETE` or `INTERRUPTED`.
-  2. `agent_id` is one of the seven registered ids belonging to this run.
-  3. The agent's latest attempt ended in `FAILED`, `TIMED_OUT` or `INVALID_OUTPUT`.
-  4. The agent has used fewer than two attempts (maximum two per agent per run).
-  5. For advocates: judicial proceedings have not begun (guaranteed whenever an advocate is retryable, because the judge stage requires four valid advocate arguments).
+- **Request body:** Optional; may be empty or `{}`. Any other body is rejected with 422.
+- **Eligibility:** Exactly the ordered rules of §10, evaluated under a row lock on the run. A retry is accepted only when the run is `INCOMPLETE` or `INTERRUPTED`; the agent is unsuccessful (`FAILED`, `TIMED_OUT` or `INVALID_OUTPUT` latest attempt) or has no attempt; fewer than two attempts have been used; and the stage gate is satisfied (a judge needs four COMPLETED advocate attempts; an advocate may not be retried once any judge attempt exists).
 - **Successful response (202 Accepted):**
 
 ```json
@@ -422,6 +536,7 @@ Contract rules:
   "run_id": "uuid",
   "run_status": "JUDGES_RUNNING",
   "retried_agent_id": "JUD-02",
+  "kind": "RETRY",
   "execution": {
     "execution_id": "uuid",
     "attempt_number": 2,
@@ -430,70 +545,87 @@ Contract rules:
 }
 ```
 
-- **Resume behaviour:**
-  - Advocate retry → run_status becomes `ADVOCATES_RUNNING`.
-  - Judge retry → run_status becomes `JUDGES_RUNNING`.
-  - A new `agent_executions` record is created (`attempt_number` = previous + 1, status `PENDING` then `RUNNING`). Earlier attempt records are never modified or deleted.
-  - Only unsuccessful agents are executed; COMPLETED agents are never re-executed.
-  - A judge retry uses the same original charge-sheet snapshot, the same four validated advocate arguments and the same judge-specific profile and instructions (ADR-008).
-  - A retry never shares another agent's conversation history.
+`kind` is `RETRY` when the agent has a previous unsuccessful attempt (`attempt_number` 2) and `START` when the agent has no attempt record (`attempt_number` 1; used to recover a run interrupted before the agent's record existed, §11). A `START` does not consume the agent's retry.
+
+- **Execution behaviour (one transaction, then background execution):**
+  1. Lock the `case_runs` row (`SELECT ... FOR UPDATE`) and re-check eligibility. Two concurrent requests for the same agent therefore cannot both succeed: the second sees the run in a running state and receives 409 `RUN_NOT_RESUMABLE`. The `uq_agent_executions_attempt` unique constraint and the one-active-attempt partial index (§15.2) are the database-level safeguard.
+  2. Insert a **new** `agent_executions` row (`attempt_number` = previous + 1, or 1 for a START) in `PENDING`, with a complete `input_snapshot` and `input_hash` persisted before any provider call. Earlier attempt records are never modified or deleted.
+  3. Set `run_status` to the stage of the requested agent: `ADVOCATES_RUNNING` for an advocate, `JUDGES_RUNNING` for a judge. Write `RETRY_REQUESTED`, `RETRY_RECORDED` and `RUN_STATUS_CHANGED`. Commit.
+  4. After commit the background workflow moves the attempt PENDING → RUNNING and calls the provider. Only the requested agent is executed; COMPLETED agents are never re-executed and other unsuccessful agents are not started implicitly.
+  5. When the attempt reaches a terminal status the settlement rule (§8.2) decides the next run state, so the run always leaves the running state.
+- **Background-dispatch failure (after commit):** step 3 commits before the provider call is scheduled, so the new PENDING attempt, the `RETRY_*` events and the run's running state are durable. If dispatch then fails, a second transaction, with the run row locked, sets that attempt `FAILED` with `error_code = INTERNAL_ERROR`, `safe_error_message = "Execution could not be dispatched."` and `completed_at`, writes `EXECUTION_FAILED`, and applies the §8.2 settlement rule (normally returning the run to `INCOMPLETE`). The attempt record is preserved and still counts as a used attempt, so a START failure leaves one attempt and a RETRY failure exhausts the agent. As for run creation (§7.3), a 202 that has already been sent is not replaced: the failure is visible through `GET /api/runs/{run_id}` and the audit trail. Only when the failure is detected before the response is written does the endpoint return 500 `INTERNAL_ERROR` with `details: [{ "run_id", "run_status", "execution_id", "attempt_number", "execution_status": "FAILED" }]`; the committed failure is not rolled back either way. A PENDING attempt is never left behind: if the failure transaction itself fails, it is retried with short back-off, and if the process ends first, startup reconciliation (§11) fails the PENDING attempt with `PROCESS_INTERRUPTED`.
+- **Input fidelity:** A RETRY copies the previous attempt's `input_snapshot` verbatim, except the `provider` and `model_id` fields (same canonical charge sheet, evidence rules, profile, prompt version, rendered messages, schema and — for judges — the same four validated advocate arguments), so the judge's original input package and isolated context are reproduced exactly. Those two fields are re-read from configuration and recorded on the new attempt. A START renders a fresh snapshot from the canonical case record and the stored validated advocate outputs. A retry never shares any other agent's conversation history or output, and an advocate argument consumed by the judges never changes.
 - **Status codes:**
 
 | Status | Code | When |
 |---|---|---|
-| 202 | — | Retry accepted |
+| 202 | — | Retry or start accepted |
 | 401 | UNAUTHORIZED | Missing/invalid access code |
-| 404 | NOT_FOUND | Unknown run id or agent id not in this run |
-| 409 | RETRY_NOT_ELIGIBLE | See matrix §10; `details` includes `reason` |
-| 500 | INTERNAL_ERROR | Unexpected failure |
+| 404 | NOT_FOUND | Unknown run id, or `agent_id` not one of the seven registry ids |
+| 409 | RETRY_NOT_ELIGIBLE | See §10; `details` contains `{ "reason": "..." }` |
+| 422 | VALIDATION_ERROR | Non-empty, non-`{}` request body |
+| 500 | INTERNAL_ERROR | Unexpected failure before commit (nothing is committed), or a dispatch failure after commit (the new attempt stays committed as FAILED; see the dispatch-failure rules below) |
 
-- **Execution and audit behaviour:** Writes audit events `RETRY_REQUESTED` and `RETRY_RECORDED`, plus `RUN_STATUS_CHANGED` when the run resumes, and normal execution events for the new attempt. Retries do not count against the daily run limit.
+- **Quota:** Retries and starts never count against the daily run limit and are not blocked by it.
 
 ## 8. Run-Level State Model
 
-Run-level states (ADR-009): `CREATED`, `ADVOCATES_RUNNING`, `JUDGES_RUNNING`, `COMPLETED`, `INCOMPLETE`, `FAILED`, `INTERRUPTED`.
+Run-level states (ADR-009), exactly these seven tokens: `CREATED`, `ADVOCATES_RUNNING`, `JUDGES_RUNNING`, `COMPLETED`, `INCOMPLETE`, `FAILED`, `INTERRUPTED`.
 
 ### 8.1 Transitions
 
 ```
 CREATED ──► ADVOCATES_RUNNING ──► JUDGES_RUNNING ──► COMPLETED
-   │              │                     │
-   │              ▼                     ▼
-   │          INCOMPLETE ◄──────── INCOMPLETE
-   │     (advocate unsuccessful,          (judge unsuccessful;
-   │      judges never start)              successful results remain)
-   │              │                     │
-   ▼              ▼                     ▼
-FAILED        (retry resumes)      (retry resumes)
 
-CREATED / ADVOCATES_RUNNING / JUDGES_RUNNING ──► INTERRUPTED   (process restart)
-INTERRUPTED / INCOMPLETE ──► ADVOCATES_RUNNING or JUDGES_RUNNING   (eligible retry)
+CREATED ──► FAILED                                   (unrecoverable setup failure)
+ADVOCATES_RUNNING ──► INCOMPLETE                     (advocate stage settled with an unsuccessful advocate)
+JUDGES_RUNNING ──► INCOMPLETE                        (judge stage settled with an unsuccessful judge)
+CREATED / ADVOCATES_RUNNING / JUDGES_RUNNING ──► INTERRUPTED   (startup reconciliation)
+INCOMPLETE / INTERRUPTED ──► ADVOCATES_RUNNING       (eligible advocate retry or start)
+INCOMPLETE / INTERRUPTED ──► JUDGES_RUNNING          (eligible judge retry or start)
 ```
 
 | From | To | Trigger |
 |---|---|---|
-| CREATED | ADVOCATES_RUNNING | Orchestration starts advocate attempts |
-| CREATED | FAILED | Unrecoverable setup failure before execution |
-| ADVOCATES_RUNNING | JUDGES_RUNNING | All four advocates COMPLETED and validated |
-| ADVOCATES_RUNNING | INCOMPLETE | An advocate is unsuccessful and the advocate stage cannot proceed automatically (§8.2) |
-| JUDGES_RUNNING | COMPLETED | All three judges COMPLETED and validated |
-| JUDGES_RUNNING | INCOMPLETE | A judge is unsuccessful and the judge stage cannot proceed automatically (§8.2) |
-| CREATED / ADVOCATES_RUNNING / JUDGES_RUNNING | INTERRUPTED | Backend restart with unfinished executions (§11) |
-| INCOMPLETE / INTERRUPTED | ADVOCATES_RUNNING | Eligible advocate retry resumes the run |
-| INCOMPLETE / INTERRUPTED | JUDGES_RUNNING | Eligible judge retry resumes the run |
+| CREATED | ADVOCATES_RUNNING | Orchestration creates the four PENDING advocate attempts |
+| CREATED | FAILED | Unrecoverable setup failure before any agent attempt |
+| ADVOCATES_RUNNING | JUDGES_RUNNING | Advocate stage settled and all four advocates have a COMPLETED, validated attempt (the three PENDING judge attempts are created in the same transaction) |
+| ADVOCATES_RUNNING | INCOMPLETE | Advocate stage settled and at least one advocate is unsuccessful or never started; judges never start |
+| JUDGES_RUNNING | COMPLETED | Judge stage settled and all three judges have a COMPLETED, validated attempt |
+| JUDGES_RUNNING | INCOMPLETE | Judge stage settled and at least one judge is unsuccessful or never started; successful judge results remain available |
+| CREATED / ADVOCATES_RUNNING / JUDGES_RUNNING | INTERRUPTED | Backend restart with an unfinished run (§11) |
+| INCOMPLETE / INTERRUPTED | ADVOCATES_RUNNING | Accepted retry/start of an advocate (§7.7) |
+| INCOMPLETE / INTERRUPTED | JUDGES_RUNNING | Accepted retry/start of a judge (§7.7) |
 
-Terminal states: `COMPLETED` and `FAILED`. `INCOMPLETE` and `INTERRUPTED` are resumable only through an eligible retry while attempts remain; otherwise they are permanent for that run and a new run is required.
+`COMPLETED` and `FAILED` are final. `INCOMPLETE` and `INTERRUPTED` are *settled* (no automatic execution is in progress) and are resumable only through the retry endpoint while an agent remains eligible; once none remains they are permanent for that run and a new run is required. No other transitions exist; in particular a settled INCOMPLETE run is never reclassified as INTERRUPTED, and INTERRUPTED is never reached from COMPLETED, FAILED, INCOMPLETE or INTERRUPTED.
 
-`COMPLETED` means all seven agents completed successfully and passed validation. A run is never marked completed while any required stage is unresolved.
+### 8.2 Settlement rule
 
-### 8.2 The retryable-unsuccessful state
+A run in `ADVOCATES_RUNNING` or `JUDGES_RUNNING` is evaluated each time an attempt of that stage reaches a terminal status. The evaluation runs in the **same database transaction** (with the run row locked) that writes the attempt's terminal status, so the run can never be left in a running state with all attempts terminal. Evaluation applies only when **no attempt of the run is `PENDING` or `RUNNING`**:
 
-When an agent attempt ends unsuccessfully (FAILED, TIMED_OUT, INVALID_OUTPUT) and no execution is in progress for that agent, the workflow cannot proceed automatically:
+| Run status | Condition | Result |
+|---|---|---|
+| ADVOCATES_RUNNING | All four advocates have a COMPLETED attempt | Create three PENDING judge attempts (attempt 1, each with an independently rendered snapshot) and set `JUDGES_RUNNING` |
+| ADVOCATES_RUNNING | Any advocate's latest attempt is unsuccessful, or an advocate has no attempt | Set `INCOMPLETE`; judges never start |
+| JUDGES_RUNNING | All three judges have a COMPLETED attempt | Set `COMPLETED` and `completed_at` |
+| JUDGES_RUNNING | Any judge's latest attempt is unsuccessful, or a judge has no attempt | Set `INCOMPLETE`; other judges' results are kept |
 
-- In the advocate stage, the judge gate requires four valid arguments, so the run transitions to `INCOMPLETE`. A retry is still possible while the agent has used one attempt (the attempt limit is not exhausted).
-- In the judge stage, the same rule applies once the remaining judges have settled: the run transitions to `INCOMPLETE`, successful judge results remain available, and a retry is possible while attempts remain.
+While some attempts are still running, successful outputs are persisted as they arrive and the run stays in its running state (a failed advocate does not cancel the other advocates; a failed judge does not affect the other judges).
 
-This interpretation keeps the approved seven-state model intact: `INCOMPLETE` means "the workflow cannot proceed automatically; partial results may exist; retry may be available". An exhausted agent makes `INCOMPLETE` permanent for that run. Implementation must not leave a run parked in a running state while nothing is executing.
+### 8.3 State semantics
+
+- `INCOMPLETE`: automatic execution has stopped because required agent output is unsuccessful. An eligible manual retry may still exist; an accepted retry changes the run back to the appropriate running state. An unsuccessful attempt makes the run INCOMPLETE as soon as the stage settles, even if that agent still has a retry left. Once an unsuccessful agent has used its two attempts no further attempt is permitted in this run; if no agent is eligible the run stays INCOMPLETE permanently. Successful results of other agents remain visible and are never presented as a complete Tribunal.
+- `COMPLETED`: all four advocates and all three judges completed successfully and passed validation. A run is never COMPLETED while any required agent is unresolved.
+- `FAILED`: unrecoverable setup failure only (no agent result exists).
+- `INTERRUPTED`: an unfinished run (CREATED, ADVOCATES_RUNNING or JUDGES_RUNNING) found at backend startup. Completed outputs and all original attempt records are preserved.
+- Bounded duration: every provider call has a timeout (below) that ends the attempt as `TIMED_OUT`, and any unexpected orchestration exception, including a dispatch failure, ends the attempt as `FAILED` with `error_code = INTERNAL_ERROR` and still runs the settlement rule. Combined with startup reconciliation (§11), no run can remain in a running state and no attempt can remain PENDING indefinitely.
+
+### 8.4 Agent timeout configuration
+
+- Environment variable `TRIBUNAL_AGENT_TIMEOUT_SECONDS`, read by the backend at startup. Initial default: **120** seconds. It must be a positive integer; an invalid value fails startup.
+- It is the maximum wall-clock time for one provider request (one agent attempt, from dispatch to a complete response). It is applied as the request timeout of the provider adapter and as the deadline of the attempt's task.
+- On expiry the provider request is cancelled, the attempt is set to the status `TIMED_OUT` with `error_code = TIMEOUT` and `completed_at`, `EXECUTION_TIMED_OUT` is written, and the settlement rule applies. A timed-out attempt is eligible for retry like any other unsuccessful attempt and counts as a used attempt.
+- The timeout is a deployment setting; it is not part of the prompt version or the input snapshot.
 
 ## 9. Per-Agent State Model
 
@@ -503,51 +635,77 @@ Transitions for one attempt:
 
 ```
 PENDING ──► RUNNING ──► COMPLETED          (usable response, parsed, schema-valid)
-                   ├──► FAILED             (provider error, unrecoverable)
-                   ├──► TIMED_OUT          (timeout exceeded)
-                   └──► INVALID_OUTPUT     (parsed but failed schema/semantic validation)
+   │               ├──► FAILED             (provider error, internal error)
+   │               ├──► TIMED_OUT          (timeout exceeded)
+   │               └──► INVALID_OUTPUT     (parsed or unparsable output failed validation)
+   └─────────────────► FAILED              (PROCESS_INTERRUPTED, startup reconciliation only)
 ```
 
-- Every attempt is a new record beginning at `PENDING`.
-- `COMPLETED` requires: usable provider response, parseable output, all required fields present, correct agent identity, and structural validation passed (AGENT_PROTOCOL.md §6, §9).
-- A failed or invalid execution is never converted into a verdict.
+- Every attempt, including every retry, is a new `agent_executions` record that begins at `PENDING`. A `PENDING` record means: the attempt exists with its complete input snapshot persisted, and the provider call has not yet been dispatched. It moves to `RUNNING` (setting `started_at`) when the call is dispatched. `PENDING` and `RUNNING` are the only non-terminal statuses; at most one non-terminal attempt may exist per agent per run (§15.2).
+- `PROCESS_INTERRUPTED` is a structured `error_code` carried by a `FAILED` attempt. It is written only by startup reconciliation, for attempts that were `PENDING` or `RUNNING` when the previous process ended.
+- Terminal records are immutable except for the single transition out of PENDING/RUNNING; nothing ever rewrites a terminal attempt.
+- `COMPLETED` requires: usable provider response, parseable output, all required fields, correct agent identity and passed structural validation (AGENT_PROTOCOL.md §6, §9). A failed or invalid execution is never converted into a verdict or argument.
+- Execution error codes (`agent_executions.error_code`): `PROVIDER_ERROR` (FAILED), `INTERNAL_ERROR` (FAILED), `PROCESS_INTERRUPTED` (FAILED), `TIMEOUT` (TIMED_OUT), `OUTPUT_PARSE_ERROR` and `SCHEMA_VALIDATION_FAILED` (INVALID_OUTPUT). These are distinct from the API envelope codes of §6.
 
-## 10. Retry Eligibility Matrix
+## 10. Retry Eligibility Rules
 
-Maximum **two attempts per agent per run** (one initial execution plus at most one retry).
+Maximum **two attempts per agent per run** (one initial execution plus at most one retry). After two attempts for an agent, no additional attempt is permitted within that run. A request is evaluated against the following checks **in this order**, under a row lock on the run; the first failing check determines the response.
 
-| Run status | Latest attempt status | Attempts used | Stage | Result |
-|---|---|---|---|---|
-| INCOMPLETE or INTERRUPTED | FAILED / TIMED_OUT / INVALID_OUTPUT | 1 | Advocate | **Eligible** (judges have not started) |
-| INCOMPLETE or INTERRUPTED | FAILED / TIMED_OUT / INVALID_OUTPUT | 1 | Judge | **Eligible** |
-| INCOMPLETE or INTERRUPTED | FAILED / TIMED_OUT / INVALID_OUTPUT | 2 | Any | 409 `RETRY_NOT_ELIGIBLE`, reason `ATTEMPT_LIMIT_REACHED` |
-| Any | COMPLETED | any | Any | 409 `RETRY_NOT_ELIGIBLE`, reason `NOT_RETRYABLE_STATUS` |
-| Any | RUNNING / PENDING | any | Any | 409 `RETRY_NOT_ELIGIBLE`, reason `EXECUTION_IN_PROGRESS` |
-| CREATED / COMPLETED / FAILED | any | any | Any | 409 `RETRY_NOT_ELIGIBLE`, reason `RUN_NOT_RESUMABLE` |
-| ADVOCATES_RUNNING / JUDGES_RUNNING | any | any | Any | 409 `RETRY_NOT_ELIGIBLE`, reason `RUN_NOT_RESUMABLE` (retry only when the run has settled into INCOMPLETE or INTERRUPTED) |
+| # | Check | If it fails |
+|---|---|---|
+| 1 | The run exists and `agent_id` is one of the seven registry ids | 404 `NOT_FOUND` |
+| 2 | `run_status` is `INCOMPLETE` or `INTERRUPTED` | 409 `RETRY_NOT_ELIGIBLE`, reason `RUN_NOT_RESUMABLE` (CREATED, ADVOCATES_RUNNING, JUDGES_RUNNING, COMPLETED, FAILED) |
+| 3 | The agent's latest attempt is not `PENDING`/`RUNNING` | reason `EXECUTION_IN_PROGRESS` |
+| 4 | The agent's latest attempt is not `COMPLETED` | reason `NOT_RETRYABLE_STATUS` |
+| 5 | The agent has used fewer than two attempts | reason `ATTEMPT_LIMIT_REACHED` |
+| 6 | Judge only: all four advocates have a COMPLETED attempt | reason `ADVOCATES_NOT_COMPLETED` |
+| 7 | Advocate only: no judge attempt exists in the run | reason `ADVOCATE_LOCKED` (judges have consumed the arguments; a new run is required) |
+
+If all checks pass the request is accepted. Eligible attempt statuses are exactly `FAILED`, `TIMED_OUT` and `INVALID_OUTPUT` (`PROCESS_INTERRUPTED` attempts are `FAILED`); an agent with **no attempt record** is also eligible and receives attempt number 1 (`kind: START`).
 
 Stage rules (ADR-008):
 
-- **Advocate retries** are permitted only before judicial proceedings begin. A completed advocate argument can never change after judges have consumed it; changing it requires a new Tribunal run.
-- **Judge retries** are permitted independently while the limit remains, and must reuse the identical original inputs (charge-sheet snapshot, the same four validated advocate arguments, the same judge profile and instructions).
-- A retry never shares another agent's conversation history.
-- Retries stay within the same run and retain the original run ID.
-- When the limit is exhausted, the execution remains unsuccessful and the run remains INCOMPLETE; a new run is required.
+- **Advocate failure always blocks judicial execution** until all four advocates have a valid, COMPLETED argument.
+- **Judge failure preserves the other judges' outputs**; judges are retried independently.
+- A completed advocate argument can never change once judges have consumed it; changing it requires a new run (check 7).
+- A retry uses the original input package and an isolated context (§7.7 "Input fidelity"); it never shares another agent's history.
+- Retries stay in the same run, retain the run id and create separate execution records.
+- When every unsuccessful agent has used two attempts the run stays INCOMPLETE (or INTERRUPTED) permanently and a new run is required.
 
 ## 11. Interruption and Recovery
 
-Per-agent statuses keep the six canonical tokens; `INTERRUPTED` exists only at run level.
+Per-agent statuses keep the six canonical tokens; `INTERRUPTED` exists only at run level. The deployment runs a single backend instance, so at startup every unfinished run and every non-terminal attempt belongs to a previous process.
 
-**Startup reconciliation mechanism (ADR-009):** on backend startup, before accepting new runs:
+### 11.1 Startup reconciliation
 
-1. Find all `agent_executions` rows with `execution_status = RUNNING` left by a previous process.
-2. Preserve those records unchanged except for the status correction: set `execution_status = FAILED`, `error_code = PROCESS_INTERRUPTED`, `safe_error_message = "Execution interrupted by backend restart."`, and `completed_at` to the reconciliation time.
-3. For each affected run whose `run_status` is `CREATED`, `ADVOCATES_RUNNING` or `JUDGES_RUNNING`, set `run_status = INTERRUPTED`.
-4. Retain all successfully completed outputs.
-5. Write audit events `RECONCILIATION_APPLIED` (per corrected execution) and `RUN_STATUS_CHANGED` (to INTERRUPTED).
-6. Permit recovery only through the approved retry policy (§10). Never mark an interrupted run as completed.
+Before the application accepts any request (FastAPI lifespan startup), the backend runs a reconciliation sweep. If the sweep itself fails, startup fails rather than serving traffic with unreconciled runs. For every run whose `run_status` is `CREATED`, `ADVOCATES_RUNNING` or `JUDGES_RUNNING` (including a `CREATED` run that has no `agent_executions` rows at all), in one transaction per run with the run row locked:
 
-An INTERRUPTED run with no eligible retry (for example, an attempt-2 execution was interrupted) remains INTERRUPTED permanently; a new run is required.
+1. For every attempt of the run whose status is `PENDING` or `RUNNING`: set `execution_status = FAILED`, `error_code = PROCESS_INTERRUPTED`, `safe_error_message = "Execution interrupted by backend restart."` and `completed_at` = reconciliation time. `input_snapshot`, `started_at`, any partial `raw_output` and every other field of the record are left as they were.
+2. Leave every terminal attempt (COMPLETED, FAILED, TIMED_OUT, INVALID_OUTPUT) and every `validated_output` unchanged.
+3. Set `run_status = INTERRUPTED` (`completed_at` stays null).
+4. Write audit events: `RECONCILIATION_APPLIED` for each corrected attempt (`event_data`: agent id, attempt number, previous status), `RECONCILIATION_APPLIED` for the run (`event_data`: previous run status, the agent ids corrected, and the agent ids that have no attempt record), and `RUN_STATUS_CHANGED` (previous status → `INTERRUPTED`).
+5. Make **no** provider call and start no background task. Recovery is exclusively user-initiated.
+
+Classification rules:
+
+- Runs already `INCOMPLETE`, `COMPLETED`, `FAILED` or `INTERRUPTED` are not touched; a settled INCOMPLETE run is never reclassified as INTERRUPTED. By the settlement rule (§8.2) such runs never hold a non-terminal attempt.
+- The sweep is idempotent: a second sweep finds no run in an unfinished state.
+- A run is never marked COMPLETED by reconciliation, even if every stored output looks complete.
+- After the sweep no run is in `CREATED`, `ADVOCATES_RUNNING` or `JUDGES_RUNNING` unless it was created or resumed by the current process.
+
+### 11.2 Recovery through the API
+
+Recovery uses only `POST /api/runs/{run_id}/retry/{agent_id}` (§7.7) and the §10 rules. `GET /api/runs/{run_id}` tells the client exactly which calls are possible (`retry_eligible`, `next_attempt_number`, `retryable_agent_ids`).
+
+| Situation at restart | Result | How to recover |
+|---|---|---|
+| `CREATED` run with no execution record (the process ended before the advocate attempts were created) | INTERRUPTED; all seven agents have `attempt_count: 0` | `retry/ADV-01` … `retry/ADV-04`, one call at a time (each call needs the run to be settled again): each is a `START` (attempt 1) and does not use a retry. When the fourth advocate completes, the judge stage starts normally. |
+| `ADVOCATES_RUNNING`, some attempts PENDING or RUNNING | Those attempts become FAILED/PROCESS_INTERRUPTED (attempt 1 used); other advocates keep their outputs; run INTERRUPTED | `retry/{agent}` for each interrupted advocate (attempt 2). |
+| `ADVOCATES_RUNNING`, all four COMPLETED but judge attempts not yet created (defensive case; the §8.2 transaction normally prevents it) | INTERRUPTED; judges have no attempt record | `retry/JUD-01` … `retry/JUD-03` are accepted as `START`. |
+| `JUDGES_RUNNING`, some judges PENDING or RUNNING | Those judges FAILED/PROCESS_INTERRUPTED; completed judge outputs preserved; run INTERRUPTED | `retry/{judge}` for each interrupted judge. |
+| The interrupted attempt was already attempt 2 | Attempt 2 is FAILED/PROCESS_INTERRUPTED; no attempt remains for that agent | Not retryable (`ATTEMPT_LIMIT_REACHED`); the run stays INTERRUPTED permanently and a new run is required. It is settled, not stuck: polling stops and `retryable_agent_ids` is empty. |
+
+An agent restarted this way follows the same settlement rule: after each accepted call the run is `ADVOCATES_RUNNING` or `JUDGES_RUNNING`, and when the stage settles the run becomes JUDGES_RUNNING, COMPLETED or INCOMPLETE as defined in §8.2. A run with several agents to recover therefore passes through INCOMPLETE between calls, from which the next eligible call resumes it.
 
 ## 12. Output Schemas and Audit Behaviour
 
@@ -589,20 +747,18 @@ Event types written by the orchestration layer:
 
 | event_type | Scope | Meaning |
 |---|---|---|
-| RUN_CREATED | run | Run record created |
-| RUN_STATUS_CHANGED | run | Run-level state transition (§8) |
+| RUN_CREATED | run | Run record created (written in the run-creation transaction) |
+| RUN_STATUS_CHANGED | run | Every run-level transition (§8), with previous and new status |
 | EXECUTION_STARTED | execution | Attempt moved PENDING → RUNNING |
-| EXECUTION_COMPLETED | execution | Attempt COMPLETED (validation result recorded separately) |
-| EXECUTION_FAILED | execution | Attempt FAILED (includes PROCESS_INTERRUPTED) |
+| EXECUTION_COMPLETED | execution | Attempt COMPLETED |
+| EXECUTION_FAILED | execution | Attempt FAILED (provider or internal error) |
 | EXECUTION_TIMED_OUT | execution | Attempt TIMED_OUT |
 | EXECUTION_INVALID_OUTPUT | execution | Attempt INVALID_OUTPUT |
 | VALIDATION_PASSED | execution | Output passed schema validation |
-| VALIDATION_FAILED | execution | Output failed schema validation |
-| RETRY_REQUESTED | run | Retry endpoint accepted a request |
+| VALIDATION_FAILED | execution | Output failed validation (safe issue summary only) |
+| RETRY_REQUESTED | run | Retry/start endpoint accepted a request (`kind` RETRY or START) |
 | RETRY_RECORDED | execution | New attempt record created |
-| RUN_INCOMPLETE | run | Run entered INCOMPLETE |
-| RUN_INTERRUPTED | run | Run entered INTERRUPTED |
-| RECONCILIATION_APPLIED | execution | Startup reconciliation corrected a RUNNING execution |
+| RECONCILIATION_APPLIED | run or execution | Startup reconciliation corrected a PENDING/RUNNING attempt (execution-scoped) or interrupted a run (run-scoped) |
 
 `event_data` payloads carry agent id, attempt number, error code and other non-sensitive facts. They must never contain access codes, API keys, provider secrets or credentials.
 
@@ -621,12 +777,14 @@ Enforcement requirements:
 
 - Each judge input package is constructed independently from stored immutable data (charge-sheet snapshot, validated advocate arguments, evidence rules, that judge's profile, output schema). No shared mutable object or conversation history is passed between judge executions.
 - No code path inserts one judge's result into another judge's prompt, and no endpoint or internal routine produces a combined verdict field.
-- Automated tests must inspect the actual constructed judge input packages and assert all six invariants before any deployment (AGENT_PROTOCOL.md §8.6, §15).
+- The rendered advocate-argument block inside the three judges' user messages must be byte-identical; only the judge profile (system message), identity and output schema identity may differ.
+- Automated tests must inspect the actual constructed judge input packages (the persisted `input_snapshot` values and the objects handed to the provider adapter) and assert all six invariants before any deployment (AGENT_PROTOCOL.md §8.6, §15).
 
 ## 14. Frontend Polling Expectations
 
 - While `run_status` is `CREATED`, `ADVOCATES_RUNNING` or `JUDGES_RUNNING`, the frontend polls `GET /api/runs/{run_id}` (recommended interval: ~2 seconds) and renders per-agent statuses and available outputs as they arrive.
-- Polling stops when `run_status` reaches a settled state: `COMPLETED`, `INCOMPLETE`, `FAILED` or `INTERRUPTED`.
+- Polling stops when `run_status` reaches a settled state: `COMPLETED`, `INCOMPLETE`, `FAILED` or `INTERRUPTED`. After the user triggers an accepted retry/start (HTTP 202) the frontend resumes polling, because the run has returned to a running state.
+- Retry and start controls are shown from the derived `retry_eligible` / `next_attempt_number` fields of `GET /api/runs/{run_id}`; the frontend does not re-implement the eligibility rules.
 - Cold-start tolerance (ADR-004): network errors, HTTP 502/503 or timeouts during polling are treated as "backend waking", shown as a connecting state, and retried with back-off (for example 5s → 10s → 20s → 30s cap). They are never displayed as agent execution failures.
 - The frontend must prevent duplicate run creation: while a start request is in flight, the start control is disabled; with an `Idempotency-Key`, a replayed request is safe (per §5).
 - The access code is held in frontend memory only and attached to every protected request; on HTTP 401 the UI prompts for re-entry (UI_SPEC.md §8.1).
@@ -634,7 +792,7 @@ Enforcement requirements:
 
 ## 15. Database Contract
 
-Initial PostgreSQL design (Supabase, ADR-003; synchronous SQLAlchemy with Psycopg, ADR-012; migrations via Alembic). Every agent attempt has its own persistent record, enforced by the unique constraint on `agent_executions`.
+Initial PostgreSQL design (Supabase, ADR-003; synchronous SQLAlchemy with Psycopg, ADR-012; migrations via Alembic). Exactly three tables are created by the initial migration: `case_runs`, `agent_executions` and `audit_events`. Every agent attempt, including every retry, has its own `agent_executions` record. Rows are never deleted or overwritten except for the documented single transition of an attempt out of `PENDING`/`RUNNING` and the run-status/`updated_at`/`completed_at` fields of `case_runs`.
 
 ### 15.1 Table: case_runs
 
@@ -643,82 +801,95 @@ Initial PostgreSQL design (Supabase, ADR-003; synchronous SQLAlchemy with Psycop
 | id | UUID | **Primary key**; server-generated (UUIDv4); exposed as `run_id` |
 | case_id | TEXT | NOT NULL; CHECK `case_id = 'TRB-JS-001'` |
 | run_status | TEXT | NOT NULL; CHECK in the seven run states (§8); default `'CREATED'` |
-| charge_sheet_snapshot | JSONB | NOT NULL; validated submitted charge sheet, verbatim |
-| idempotency_key | TEXT | NULL; UNIQUE (nullable; set only when the client supplies `Idempotency-Key`) |
+| charge_sheet_snapshot | JSONB | NOT NULL; the validated charge sheet as submitted (the six official fields equal the canonical record; `notes` is untrusted audit data) |
+| idempotency_key | TEXT | NULL; UNIQUE; set only when the client supplies `Idempotency-Key` |
+| request_hash | TEXT | NOT NULL; SHA-256 of the canonical JSON of the validated request body (§5.1); compared on idempotent replay |
 | created_at | TIMESTAMPTZ | NOT NULL, default now(); used for the daily run limit count |
 | updated_at | TIMESTAMPTZ | NOT NULL, default now(); bumped on every status change |
-| completed_at | TIMESTAMPTZ | NULL; set when the run reaches COMPLETED |
+| completed_at | TIMESTAMPTZ | NULL; set only when the run reaches COMPLETED; CHECK `(run_status = 'COMPLETED') = (completed_at IS NOT NULL)` |
 
-Indexes: `idx_case_runs_created_at` on `created_at DESC` (history listing, daily limit); `idx_case_runs_run_status` on `run_status`.
+Indexes: `idx_case_runs_created_at` on `created_at DESC` (history listing and the daily limit count); `idx_case_runs_run_status` on `run_status` (startup reconciliation sweep). The unique constraint on `idempotency_key` also provides its lookup index.
 
 ### 15.2 Table: agent_executions
 
 | Column | Type | Constraints / Notes |
 |---|---|---|
 | id | UUID | **Primary key**; server-generated; exposed as `execution_id` |
-| run_id | UUID | NOT NULL; **foreign key** → case_runs.id (NO ACTION; runs are never deleted) |
+| run_id | UUID | NOT NULL; **foreign key** → case_runs.id (ON DELETE RESTRICT; runs are never deleted) |
 | agent_id | TEXT | NOT NULL; CHECK in the seven registry ids |
-| agent_role | TEXT | NOT NULL; CHECK in (`defence_advocate`, `prosecution_advocate`, `judge`) |
-| attempt_number | SMALLINT | NOT NULL; CHECK in (1, 2) — enforces the two-attempt maximum |
+| agent_role | TEXT | NOT NULL; CHECK in (`defence_advocate`, `prosecution_advocate`, `judge`); the audit API derives `stage` (`ADVOCATE` or `JUDICIAL`) from it |
+| attempt_number | SMALLINT | NOT NULL; CHECK in (1, 2): enforces the two-attempt maximum |
 | execution_status | TEXT | NOT NULL; CHECK in the six per-agent tokens (§9); default `'PENDING'` |
-| provider | TEXT | NULL; e.g. `openrouter` |
-| model_id | TEXT | NULL; e.g. `qwen/qwen4-35b-a3b` |
-| prompt_version | TEXT | NOT NULL; version of the profile/evidence-rules prompt set |
-| input_snapshot | JSONB | NOT NULL; exact reconstructed agent input (§15.4) |
-| raw_output | TEXT | NULL; raw provider response text |
-| validated_output | JSONB | NULL; validated structured output when validation passed |
-| input_hash | TEXT | NULL; hash of the rendered input (integrity/reconstruction aid) |
-| output_hash | TEXT | NULL; hash of the raw output where practical |
+| provider | TEXT | NOT NULL; e.g. `openrouter`; resolved when the attempt is created |
+| model_id | TEXT | NOT NULL; e.g. `qwen/qwen4-35b-a3b`; resolved when the attempt is created |
+| prompt_version | TEXT | NOT NULL; version of the profile and evidence-rules prompt set |
+| input_snapshot | JSONB | NOT NULL; exact reconstruction of the agent input, written when the `PENDING` row is created and never modified (§15.4) |
+| input_hash | TEXT | NOT NULL; `sha256:` hash of the canonical serialisation of the rendered system and user messages and output schema |
+| raw_output | TEXT | NULL; raw provider response text; **never returned by any API endpoint** |
+| output_hash | TEXT | NULL; `sha256:` hash of `raw_output` when one exists |
+| validated_output | JSONB | NULL; validated structured output; CHECK `(execution_status = 'COMPLETED') = (validated_output IS NOT NULL)` |
 | started_at | TIMESTAMPTZ | NULL; set when the attempt moves to RUNNING |
-| completed_at | TIMESTAMPTZ | NULL; set on any terminal status |
-| error_code | TEXT | NULL; structured code (e.g. `PROVIDER_ERROR`, `TIMEOUT`, `PROCESS_INTERRUPTED`, `VALIDATION_ERROR`) |
+| completed_at | TIMESTAMPTZ | NULL; set on any terminal status, including reconciliation |
+| error_code | TEXT | NULL; structured code from §9 (`PROVIDER_ERROR`, `INTERNAL_ERROR`, `PROCESS_INTERRUPTED`, `TIMEOUT`, `OUTPUT_PARSE_ERROR`, `SCHEMA_VALIDATION_FAILED`) |
 | safe_error_message | TEXT | NULL; user-safe message only; never stack traces or secrets |
+| created_at | TIMESTAMPTZ | NOT NULL, default now(); when the PENDING record was created |
+
+`validation_status` is **not** a column. The API derives it (§7.5): `valid` for COMPLETED, `invalid` for INVALID_OUTPUT, otherwise null. The validation failure details are recorded in `VALIDATION_FAILED` audit events.
 
 Constraints and indexes:
 
-- **Unique constraint** `uq_agent_executions_attempt` on (`run_id`, `agent_id`, `attempt_number`) — one record per attempt, maximum two attempts, retries never overwrite.
-- Index `idx_agent_executions_run` on (`run_id`); index `idx_agent_executions_status` on (`execution_status`) for the startup reconciliation sweep (§11).
+- **Unique constraint** `uq_agent_executions_attempt` on (`run_id`, `agent_id`, `attempt_number`): one record per attempt, at most two per agent, retries never overwrite.
+- **Partial unique index** `uq_agent_executions_one_active` on (`run_id`, `agent_id`) WHERE `execution_status IN ('PENDING', 'RUNNING')`: at most one non-terminal attempt per agent per run.
+- Index `idx_agent_executions_run` on (`run_id`, `agent_id`, `attempt_number`) for status reads; index `idx_agent_executions_status` on (`execution_status`) for the reconciliation sweep (§11).
+- CHECK that `completed_at` is non-null for the four terminal statuses and null for PENDING/RUNNING.
 
 ### 15.3 Table: audit_events
 
 | Column | Type | Constraints / Notes |
 |---|---|---|
-| id | BIGSERIAL | **Primary key** |
-| run_id | UUID | NOT NULL; **foreign key** → case_runs.id |
-| execution_id | UUID | NULL; **foreign key** → agent_executions.id; null for run-level events |
+| id | BIGSERIAL | **Primary key**; defines the chronological order |
+| run_id | UUID | NOT NULL; **foreign key** → case_runs.id (ON DELETE RESTRICT) |
+| execution_id | UUID | NULL; **foreign key** → agent_executions.id (ON DELETE RESTRICT); null for run-level events |
 | event_type | TEXT | NOT NULL; CHECK in the event types of §12.3 |
-| event_data | JSONB | NOT NULL; non-sensitive event payload |
+| event_data | JSONB | NOT NULL; non-sensitive event payload built from allow-listed fields |
 | created_at | TIMESTAMPTZ | NOT NULL, default now() |
 
-Index: `idx_audit_events_run_created` on (`run_id`, `created_at`).
+Indexes: `idx_audit_events_run_id` on (`run_id`, `id`); `idx_audit_events_execution` on (`execution_id`) WHERE `execution_id IS NOT NULL`.
 
 ### 15.4 input_snapshot structure (JSONB)
 
 ```json
 {
-  "charge_sheet_snapshot": { "...the validated charge sheet..." },
-  "evidence_rules": "...the evidence rules text as supplied...",
+  "canonical_charge_sheet": { "...the six canonical case fields, exactly as supplied to the agent..." },
+  "evidence_rules": "...the evidence rules text exactly as supplied...",
   "agent_profile_ref": "ADV-01",
+  "prompt_version": "1.0.0",
   "system_message": "...exact rendered system message...",
   "user_message": "...exact rendered user message...",
   "output_schema": { "...JSON schema supplied to the provider..." },
   "provider": "openrouter",
-  "model_id": "qwen/qwen4-35b-a3b"
+  "model_id": "qwen/qwen4-35b-a3b",
+  "advocate_inputs": [
+    { "agent_id": "ADV-01", "execution_id": "uuid", "attempt_number": 1 }
+  ]
 }
 ```
 
 Rules:
 
-- The snapshot must allow exact reconstruction of what the agent received (ADR-011, AGENT_PROTOCOL.md §13–14).
-- Judge snapshots additionally reference the four validated advocate arguments by execution id and include their rendered content.
-- API keys, access codes and credentials must never appear in snapshots, raw outputs or event data.
+- The snapshot is written when the `PENDING` record is created and allows exact reconstruction of what the agent received, together with `raw_output` (what it returned) and `validated_output` (what passed validation) (ADR-011, AGENT_PROTOCOL.md §13–14).
+- `advocate_inputs` is present only for judges. It lists the four COMPLETED advocate executions whose validated outputs were rendered into the judge's `user_message`; the validated outputs themselves are stored once in `agent_executions.validated_output` and rendered verbatim into the message. All three judges have identical `advocate_inputs` and identical advocate content; only `agent_profile_ref`, the profile-specific system message and the identity differ.
+- A judge snapshot never contains another judge's output, execution id or verdict.
+- `notes` is not part of the snapshot (§7.3); it exists only in `case_runs.charge_sheet_snapshot`.
+- API keys, the access code, `DATABASE_URL` and any credential must never appear in snapshots, raw outputs, error messages or event data. The snapshot is composed only of the fields above; the provider request headers are never captured.
+- The audit API exposes `input_snapshot` and `validated_output` as stored (they are already sanitised by construction) and never `raw_output`.
 
 ### 15.5 Relationships and retention
 
-- case_runs 1 — N agent_executions (one run, up to two attempts per agent).
+- case_runs 1 — N agent_executions (one run, up to two attempts per agent, at most 14 rows).
 - case_runs 1 — N audit_events.
-- agent_executions 0 — N audit_events (execution-scoped events).
-- **Retention:** all runs, execution records and audit events are retained permanently for this project; no deletion path exists. Audit records must support reconstructing everything listed in AGENT_PROTOCOL.md §14 (charge sheet, profiles, agent inputs, model, outputs, validation results, failures, retries, final presentation), distinguishing original attempts from retries.
+- agent_executions 0..1 — N audit_events (execution-scoped events).
+- **Retention:** all runs, execution records and audit events are retained permanently for this project; no deletion path exists. Audit records support reconstructing everything listed in AGENT_PROTOCOL.md §14 (charge sheet, profiles, agent inputs, model, outputs, validation results, failures, retries, interruptions, final presentation) and distinguish original attempts from retries by `attempt_number`.
 
 ## 16. Security Notes
 

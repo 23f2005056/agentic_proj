@@ -3,7 +3,7 @@
 **Project ID:** TRB-JS-001
 **Version:** 1.1
 **Date:** 20 December 2026
-**Status:** Adopted defaults, subject to implementation verification. ADR-008 to ADR-012 approved by the project owner (Milestone 1).
+**Status:** Adopted defaults, subject to implementation verification. ADR-008 to ADR-012 were approved by the project owner (Milestone 1); final human review of the corrected documents is pending.
 
 ## ADR-001: LLM Provider
 
@@ -19,7 +19,7 @@
 - Never expose the key in frontend code.
 - Keep provider calls inside the backend adapter.
 - Record the requested model and provider metadata when available.
-- Apply request timeouts and controlled retry behaviour.
+- Apply request timeouts and controlled retry behaviour. The per-request timeout is `TRIBUNAL_AGENT_TIMEOUT_SECONDS` (backend environment variable, default 120 seconds); expiry produces the TIMED_OUT status.
 
 ## ADR-002: Primary Model
 
@@ -62,6 +62,7 @@ No automatic model fallback will be implemented initially. A fallback model must
 - Never store database credentials in source control.
 - Use synchronous SQLAlchemy with the Psycopg driver (see ADR-012).
 - Persist full reconstructable input snapshots per ADR-011.
+- The initial migration creates exactly three tables with the keys, constraints and indexes defined in `specification/API_CONTRACT.md` §15.
 
 **Initial data entities:**
 - `case_runs`: one record for each Tribunal proceeding.
@@ -158,14 +159,16 @@ If a decision fails verification, document the issue and revise the decision bef
 - Each agent receives one initial execution and a maximum of one retry per run.
 - Retry is permitted only when the previous attempt ended in FAILED, TIMED_OUT or INVALID_OUTPUT. A COMPLETED execution is never retried.
 - Every attempt creates a new `agent_executions` record. Earlier attempts are never overwritten or deleted.
-- If an advocate remains unsuccessful after two attempts: the run is marked INCOMPLETE, no judge starts, all successful advocate results are preserved, and both execution records are preserved where a retry occurred. Judges must never proceed with only three advocate arguments.
-- If a judge remains unsuccessful after two attempts: the run is marked INCOMPLETE, the successful judges' results remain available, and the failed judge's verdict is never invented or substituted.
-- A judge retry must use the same original charge sheet, the same four validated advocate arguments and the same judge-specific profile and instructions.
+- Automatic execution never retries. When the advocate stage settles with an unsuccessful advocate, the run becomes INCOMPLETE and no judge starts; advocate failure always blocks judicial execution until all four arguments are valid. All successful advocate results and every attempt record are preserved. Judges must never proceed with only three advocate arguments.
+- When the judge stage settles with an unsuccessful judge, the run becomes INCOMPLETE, the other judges' results are preserved, and the failed judge's verdict is never invented or substituted.
+- An accepted retry returns the run to ADVOCATES_RUNNING or JUDGES_RUNNING. After two attempts for an agent no additional attempt is permitted within that run.
+- The retry endpoint is also the only way to start an agent that has no attempt record after an interruption (attempt 1; no retry consumed).
+- A judge retry must use its original input package (same canonical charge sheet, same four validated advocate arguments, same evidence rules, same judge-specific profile and instructions) in an isolated context.
 - Advocate retries are permitted only before judicial proceedings begin. A completed advocate argument cannot be changed after judges have consumed it; changing it requires a new Tribunal run.
 - Judge retries are permitted independently while the retry limit remains.
 - A retry never shares another agent's conversation history.
 - A retry within the permitted limit stays within the same run and retains the original run ID.
-- If the retry limit is exhausted, the execution remains unsuccessful and a new run is required.
+- If the attempt limit is exhausted, the execution remains unsuccessful, the run stays INCOMPLETE (or INTERRUPTED) and a new run is required.
 
 **Reason:** Failures must stay honest and auditable; judicial inputs must never change mid-deliberation; the judge stage must always see exactly four validated advocate arguments.
 
@@ -175,22 +178,29 @@ If a decision fails verification, document the issue and revise the decision bef
 
 **Transitions:**
 - Normal workflow: CREATED → ADVOCATES_RUNNING → JUDGES_RUNNING → COMPLETED.
-- Exhausted advocate failure → INCOMPLETE; no judges start.
-- Exhausted judge failure → INCOMPLETE; successful judge results remain available.
+- Advocate stage settles with an unsuccessful advocate → INCOMPLETE; no judges start.
+- Judge stage settles with an unsuccessful judge → INCOMPLETE; successful judge results remain available.
 - Unrecoverable setup failure before execution → FAILED.
-- Process restart with unfinished executions → INTERRUPTED.
-- INCOMPLETE or INTERRUPTED runs may be resumed through an eligible retry, changing the run status to the appropriate running state (derived from agent statuses).
-- COMPLETED and FAILED are terminal. COMPLETED means all seven agents completed successfully and passed validation.
+- Backend restart with an unfinished run → INTERRUPTED.
+- INCOMPLETE or INTERRUPTED runs are resumed only through an eligible retry, which changes the run status to ADVOCATES_RUNNING (advocate agent) or JUDGES_RUNNING (judge agent). The settlement rule and transition table are in `specification/API_CONTRACT.md` §8.
+- COMPLETED means all four advocates and all three judges completed successfully and passed validation.
+- FAILED is reserved for unrecoverable run setup failures.
+- INTERRUPTED is reserved for unfinished proceedings interrupted by backend process termination or restart.
+
+`INCOMPLETE` is a settled run state: automatic execution has stopped because required agent output is unsuccessful. An INCOMPLETE run may still have an eligible manual retry; after two attempts for every unsuccessful agent it remains INCOMPLETE permanently and requires a new run. An INCOMPLETE run is never reclassified as INTERRUPTED.
 
 **Per-agent statuses:** keep the existing six tokens (PENDING, RUNNING, COMPLETED, FAILED, TIMED_OUT, INVALID_OUTPUT). Do not add INTERRUPTED to the agent status enum.
 
 **Startup reconciliation:**
-- When the backend restarts and finds executions left in RUNNING by a previous process, preserve their original execution records.
-- Mark them FAILED with a clear structured error code such as PROCESS_INTERRUPTED.
-- Set the parent run to INTERRUPTED if the workflow was not complete.
-- Retain all successfully completed outputs.
-- Permit recovery only through the approved retry policy.
-- Never mark an interrupted run as completed.
+- On backend startup, before accepting requests, inspect all runs in CREATED, ADVOCATES_RUNNING and JUDGES_RUNNING, including CREATED runs that have no agent execution record. The deployment runs one backend instance, so every unfinished run and non-terminal attempt belongs to the previous process.
+- For unfinished executions from an earlier process: PENDING attempts and RUNNING attempts are marked FAILED with the structured error code PROCESS_INTERRUPTED.
+- Preserve all existing completed outputs and original attempt records (terminal attempts are never modified).
+- Do not automatically replay an agent call.
+- Set affected unfinished runs to INTERRUPTED and record audit events describing the interruption.
+- Settled INCOMPLETE runs are not incorrectly classified as INTERRUPTED.
+- Ensure no run remains indefinitely stuck in an active state (CREATED, ADVOCATES_RUNNING or JUDGES_RUNNING) after reconciliation.
+- Dispatch failure after commit: a committed run whose orchestration cannot start (no agent record) is set to FAILED with a safe audit event; a committed PENDING attempt whose dispatch fails is set to FAILED (INTERNAL_ERROR) and the run settlement rule is applied. No run stays CREATED and no attempt stays PENDING indefinitely.
+- Permit recovery only through the retry endpoint within the two-attempt limit: agents with an interrupted attempt receive attempt 2; agents with no attempt record are started as attempt 1. Never mark an interrupted run as completed.
 
 Full transition tables and the reconciliation mechanism are specified in `specification/API_CONTRACT.md` and `specification/ARCHITECTURE.md` §9.
 
@@ -213,6 +223,14 @@ Full transition tables and the reconciliation mechanism are specified in `specif
 - Retries do not count as new runs.
 - This is a configurable safeguard (environment variable `TRIBUNAL_DAILY_RUN_LIMIT`, default 3).
 
+**Idempotency and atomic quota:**
+- `POST /api/cases/TRB-JS-001/run` processes: access code → body validation → existing `Idempotency-Key` → daily quota → run creation.
+- The same key with the same body returns the existing run (HTTP 200) without consuming quota; the same key with a different body returns IDEMPOTENCY_CONFLICT (409).
+- The idempotency lookup, quota count and run insert execute in one PostgreSQL transaction guarded by `pg_advisory_xact_lock`, so concurrent requests can never exceed the limit or create duplicates (`specification/API_CONTRACT.md` §5.2).
+
+**Official case integrity:**
+- The six official charge-sheet fields are an immutable server-side constant; submitted values must match exactly or the request is rejected with HTTP 422. The optional `notes` field is stored for audit as untrusted data, is never given to any agent, is retained permanently and is visible to every holder of the shared access code through the protected run and audit endpoints; the UI warns users not to enter sensitive personal or private information.
+
 **Reason:** The repository and deployment are public; the limit and access code deter unbounded spend on the paid provider without building account infrastructure outside the agreed scope.
 
 ## ADR-011: Audit Input Snapshots
@@ -233,6 +251,8 @@ Full transition tables and the reconciliation mechanism are specified in `specif
 - Execution timestamps, statuses and error information (structured error code and safe message only).
 
 Snapshots are stored in PostgreSQL using JSONB or appropriate text fields. The table designs are defined in `specification/API_CONTRACT.md`.
+
+The snapshot is written when the attempt's PENDING record is created. The protected audit API exposes sanitized input snapshots and validated outputs, but never raw provider output or credentials.
 
 **Never** store API keys, access codes or credentials in these snapshots.
 

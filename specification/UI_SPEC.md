@@ -3,7 +3,7 @@
 **Project ID:** TRB-JS-001
 **Document:** UI Specification
 **Version:** 1.1
-**Status:** Approved baseline — Milestone 1 reconciliation, subject to implementation verification
+**Status:** Baseline (Milestone 1) — pending final human review; subject to implementation verification
 
 ---
 
@@ -59,13 +59,14 @@ Display:
 
 - Defendant: Jon Snow (Aegon Targaryen).
 - Deceased: Daenerys Targaryen.
-- Central question: Whether Jon Snow was justified in killing Daenerys based on what he knew at the time and what he could reasonably expect to happen next.
-- Evidence boundary: HBO's Game of Thrones through Season 8, Episode 6.
+- Decision under review, central question and evidence boundary exactly as returned by `GET /api/cases/TRB-JS-001` (the canonical record). The question is whether Jon Snow was justified in killing Daenerys, based on what he knew at that moment and what he could sensibly expect to happen next; the evidence boundary is the HBO television series through Season 8, Episode 6.
 - Allowed verdicts: JUSTIFIED and NOT JUSTIFIED.
 
 The interface must clearly communicate that real-world criminal law, novels, interviews and fan theories are outside the agreed evidence scope.
 
-The charge sheet should be visible before the user starts the proceedings.
+The charge sheet should be visible before the user starts the proceedings. The official fields are displayed read-only; only the optional notes field is editable.
+
+Next to the notes field the interface must show a clear, always-visible warning, for example: "Do not enter sensitive personal or private information. Notes are not given to the agents, but they are stored permanently as part of the audit record and can be read by anyone who has the shared access code." The notes field must not be presented as a way to influence the agents.
 
 ## 6. Main Tribunal Workflow
 
@@ -108,19 +109,19 @@ Display whether each advocate's output is valid.
 
 Invalid outputs must be clearly identified and must not silently proceed as valid arguments.
 
-If any advocate remains unsuccessful after its permitted attempts, the run becomes INCOMPLETE and the judicial stage does not start. The interface must show this clearly and offer retry where the retry policy permits it.
+If any advocate is unsuccessful when the advocate stage settles, the run becomes INCOMPLETE and the judicial stage does not start, even while a retry is still available. The interface must show this clearly and offer retry where the backend reports `retry_eligible`. After two attempts for an agent the run stays INCOMPLETE and a new run is required.
 
 ### Stage 4 — Judicial Proceedings
 
 The three judges are executed independently and concurrently:
 
-- Judge A — Duty and Right (Kant-inspired).
-- Judge B — Harm and Liberty (Mill-inspired).
-- Judge C — Power and Responsibility (Arendt-inspired).
+- JUD-01 Judge A — Duty and Right (Kant-inspired).
+- JUD-02 Judge B — Harm and Liberty (Mill-inspired).
+- JUD-03 Judge C — Power and Responsibility (Arendt-inspired).
 
 Each judge receives:
 
-- The same agreed charge sheet.
+- The same canonical charge sheet.
 - The four validated advocate arguments.
 - The evidence rules.
 - Their own judicial profile and instructions.
@@ -180,6 +181,8 @@ If an agent fails, show:
 
 A retry must create a new identifiable execution record. The original failed execution must remain in the audit trail.
 
+Retry and start controls are shown only for agents the backend reports as `retry_eligible` (derived from the API contract rules; the interface does not re-implement them). An agent that was never started because of an interruption is shown as PENDING with no attempt and offers a start control. Agents that have used two attempts show that no further attempt is permitted.
+
 Do not display fabricated outputs or example verdicts as real execution results.
 
 ### 7.2 Run-level states
@@ -191,20 +194,20 @@ The overall Tribunal run has its own status, distinct from per-agent states:
 | CREATED | Run record created; execution not yet started. |
 | ADVOCATES_RUNNING | Advocate executions are in progress. |
 | JUDGES_RUNNING | Judge executions are in progress; all four advocate arguments are valid. |
-| COMPLETED | All seven agents completed successfully and passed validation. |
-| INCOMPLETE | One or more agents are unsuccessful after the permitted attempts; some results may still be available. |
+| COMPLETED | All four advocates and all three judges completed successfully and passed validation. |
+| INCOMPLETE | Settled run state: automatic execution has stopped because required agent output is unsuccessful. An eligible manual retry may still exist; an accepted retry returns the run to a running state. After two attempts for an agent it remains INCOMPLETE and a new run is required. |
 | FAILED | Unrecoverable setup failure before execution; no agent results exist. |
-| INTERRUPTED | The backend process restarted with unfinished executions; recovery is possible through retry. |
+| INTERRUPTED | The backend restarted while the run was unfinished. Completed outputs are preserved; recovery is possible through retry or start of the missing agents within the two-attempt limit. |
 
-An INCOMPLETE or INTERRUPTED run must be clearly distinguished from a COMPLETED run. An INCOMPLETE run may show successfully completed arguments and verdicts alongside the missing ones, and may offer retry where the retry policy permits it.
+An INCOMPLETE or INTERRUPTED run must be clearly distinguished from a COMPLETED run. An INCOMPLETE run may show successfully completed arguments and verdicts alongside the missing ones, and may offer retry where the retry policy permits it. COMPLETED means all four advocates and all three judges completed successfully and passed validation.
 
 ### 7.3 Polling
 
-While a run is in a non-terminal state (CREATED, ADVOCATES_RUNNING, JUDGES_RUNNING), the interface polls the backend for run status and displays updates.
+While a run is in a running state (CREATED, ADVOCATES_RUNNING, JUDGES_RUNNING), the interface polls the backend for run status and displays updates.
 
 The polling behaviour must tolerate backend cold starts (for example on free hosting): network errors, timeouts or gateway errors during polling must be shown as a "connecting to the backend" state rather than as an execution failure, and polling must continue with back-off.
 
-Polling stops when the run reaches COMPLETED, INCOMPLETE, FAILED or INTERRUPTED.
+Polling stops when the run reaches a settled state: COMPLETED, INCOMPLETE, FAILED or INTERRUPTED. Polling resumes after the user triggers an accepted retry or start.
 
 ## 8. Interaction Model
 
@@ -234,7 +237,7 @@ The deployed application is protected by a shared access code.
 - The code is held in frontend memory only. It must not be persisted in localStorage, sessionStorage, cookies, URLs or any storage, and it must never be embedded in the frontend build.
 - The code is sent to the backend over HTTPS in the `X-Tribunal-Access-Code` request header.
 - If the backend rejects the code (HTTP 401), the interface must clearly indicate that access was denied and allow the user to re-enter the code. The reason shown must not reveal internal details.
-- The access code must never be displayed in the audit trail or any results view.
+- The access code must never be displayed in the audit trail or any results view, and the interface must never write it to storage or logs.
 
 ### 8.2 Daily run limit
 
@@ -275,7 +278,7 @@ Where available, each record should include:
 - Start and completion timestamps.
 - Execution status.
 - Model/provider information.
-- Input or input-reference information.
+- Input or input-reference information (the sanitized input snapshot: rendered system and user messages, evidence rules, profile, prompt version and output schema).
 - Output or output-reference information.
 - Validation result.
 - Error details, if applicable (safe error code and message only).
@@ -319,7 +322,7 @@ The interface must account for the following situations:
 
 - Clearly identify which agents have not completed.
 - Do not present incomplete proceedings as a complete Tribunal judgment.
-- Show the run as INCOMPLETE and offer retry where the retry policy permits it.
+- Show the run as INCOMPLETE (a settled run that cannot proceed automatically because required agent output is unsuccessful) and offer retry where the backend reports it as eligible. After two attempts for an agent, the run stays INCOMPLETE and requires a new run.
 
 **F. Access denied**
 
@@ -332,11 +335,17 @@ The interface must account for the following situations:
 - When a new run cannot be created because the daily limit is reached (HTTP 429), show a clear message explaining the limit and the reset time.
 - Keep retry controls for existing runs available, because retries do not count against the limit.
 
+**H0. Dispatch failure**
+
+- If the run is reported FAILED (by an HTTP 500 that carries the run, or by the run status while polling after a 202), show the run as FAILED with a safe message and explain that a new run is needed and that the attempt used one daily run.
+- If a retry or start could not be dispatched, show the new attempt as FAILED (INTERNAL_ERROR) and the run's settled state; offer another retry only if the backend still reports `retry_eligible`.
+
 **H. Interrupted run**
 
 - When a run shows INTERRUPTED (backend restart with unfinished executions), explain that the proceedings were interrupted and which agents did not complete.
 - Preserve and continue to display all completed outputs.
-- Offer retry where the retry policy permits it.
+- Offer retry for interrupted agents and start for agents that never started, where the backend reports them as eligible.
+- If an interrupted agent had already used its second attempt, state that no further attempt is permitted and that a new run is required.
 - Never present an interrupted run as completed.
 
 ## 12. Responsive Design and Accessibility
@@ -389,6 +398,8 @@ The interface is considered acceptable when:
 13. The access code is requested through the interface, held in memory only and never displayed in records.
 14. Run-level statuses (including INCOMPLETE and INTERRUPTED) are displayed distinctly from per-agent statuses.
 15. The daily run limit and its 429 response are communicated clearly, and retries remain available when the limit is reached.
+16. The notes field carries the privacy warning of section 5.
+17. A failed dispatch is shown as a failed run or failed attempt with a safe message, never as a perpetual loading state.
 
 ---
 

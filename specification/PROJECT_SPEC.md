@@ -5,7 +5,7 @@
 **Repository:** agentic_proj
 **Case ID:** TRB-JS-001
 **Specification Version:** 1.1
-**Status:** Approved baseline — Milestone 1 reconciliation, subject to implementation verification
+**Status:** Baseline (Milestone 1) — pending final human review; subject to implementation verification
 **Date:** 19 December 2026
 **Revised:** 20 December 2026
 
@@ -31,11 +31,14 @@ The user retains responsibility for the final judgment.
 - Defendant: Jon Snow (Aegon Targaryen)
 - Deceased: Daenerys Targaryen
 - Source: HBO television series Game of Thrones.
-- Evidence boundary: Through Season 8, Episode 6, "The Iron Throne".
+- Decision under review: Jon Snow intentionally stabbed Daenerys in the throne room after the fall of King's Landing.
+- Evidence boundary (canonical text): HBO television series through Season 8, Episode 6 ("The Iron Throne").
+
+The canonical case record (case id, defendant, deceased, decision, question and evidence boundary) is immutable and stored server-side; the exact strings are listed in API_CONTRACT.md §7.3.
 
 ## 2.2 Question before the Tribunal
 
-Was Jon Snow justified in intentionally killing Daenerys Targaryen after the fall of King's Landing, considering what he knew at that moment and what he could sensibly expect to happen next?
+Was Jon Snow justified in killing Daenerys, based on what he knew at that moment and what he could sensibly expect to happen next?
 
 ## 2.3 Allowed verdicts
 
@@ -107,7 +110,7 @@ Requirements:
 - Credentials must never appear in frontend code.
 - Model identifiers must be configurable.
 - Provider errors must be handled explicitly.
-- Timeouts and unsuccessful responses must be represented accurately.
+- Timeouts and unsuccessful responses must be represented accurately. The per-attempt timeout is `TRIBUNAL_AGENT_TIMEOUT_SECONDS` (default 120); expiry produces TIMED_OUT.
 - The application must not present a failed request as a completed agent response.
 
 The final model selection and pricing strategy must be documented before deployment.
@@ -350,6 +353,19 @@ The backend validates:
 
 Invalid submissions must be rejected with understandable error messages.
 
+### Canonical charge-sheet integrity (Stage 1)
+
+The official case facts are immutable and stored server-side. The submitted values for the following fields must match the canonical TRB-JS-001 values exactly:
+
+- `case_id`
+- `defendant`
+- `deceased`
+- `decision`
+- `question`
+- `evidence_boundary`
+
+Attempts to modify these fields (including the evidence boundary, which must remain "HBO television series through Season 8, Episode 6") are rejected with HTTP 422 and an understandable validation error. Matching is exact string equality. The optional `notes` field may contain user-supplied additional context within its documented length limit (2000 characters). It is preserved with the submitted charge sheet for audit purposes as untrusted data, retained permanently and visible to every holder of the shared access code through the protected run and audit endpoints, so the interface warns users not to enter sensitive personal or private information; it is never given to any agent and can never change the system instructions or the canonical case facts. All agent inputs are constructed from the canonical case record and the agreed evidence rules.
+
 ## Stage 2 — Advocate execution
 
 Execute four advocate agents separately.
@@ -430,18 +446,18 @@ The application must never produce an automatic consensus verdict.
 
 ## 6.7 Stage mapping
 
-The project documents describe the workflow using three stage decompositions. The canonical mapping is:
+The project documents describe the workflow using three stage decompositions: six execution stages (this specification), three protocol stages (AGENT_PROTOCOL.md Stage A–C), and five UI stages (UI_SPEC.md Stage 1–5). The canonical mapping is:
 
 | This specification (Stage 1–6) | AGENT_PROTOCOL.md (Stage A–C) | UI_SPEC.md (Stage 1–5) |
 |---|---|---|
-| 1 — Charge submission | Run creation (entry point) | 1 — Case Review, followed by submission |
+| 1 — Charge submission (run creation) | Run creation (entry point) | 1 — Case Review, followed by submission |
 | 2 — Advocate execution | A — Advocate execution | 2 — Advocate Proceedings |
 | 3 — Advocate validation | B — Advocate validation | 3 — Advocate Validation |
 | 4 — Judge execution | C — Judicial execution | 4 — Judicial Proceedings |
 | 5 — Judge validation | C — Judicial execution (validation) | 4 — Judicial Proceedings |
 | 6 — Final presentation | Presentation of separate results | 5 — Judgment Presentation |
 
-UI Stage 1 (Case Review) is a frontend-only stage with no backend execution; backend execution begins with Stage 2 of this specification (charge submission and run creation).
+Stage 1 of this specification performs backend request processing: it validates the access code (authentication) and the charge sheet, checks idempotency, enforces the daily run quota, creates the run record and returns HTTP 202 with a run id. UI Stage 1 is the case-review screen, a frontend-only stage with no backend execution. No agent is executed in Stage 1; agent execution begins at Stage 2 of this specification (advocate execution).
 
 # 7. Failure Handling
 
@@ -482,14 +498,19 @@ Normal workflow: CREATED → ADVOCATES_RUNNING → JUDGES_RUNNING → COMPLETED.
 
 Failure behaviour:
 
-- Exhausted advocate failure (two unsuccessful attempts) → INCOMPLETE; no judges start.
-- Exhausted judge failure (two unsuccessful attempts) → INCOMPLETE; successful judge results remain available.
+- An unsuccessful advocate (FAILED, TIMED_OUT or INVALID_OUTPUT) → when the advocate stage settles the run becomes INCOMPLETE; no judges start.
+- An unsuccessful judge → when the judge stage settles the run becomes INCOMPLETE; successful judge results remain available.
 - Unrecoverable setup failure before execution → FAILED.
-- Process restart with unfinished executions → INTERRUPTED.
+- Backend restart with an unfinished run → INTERRUPTED.
+- An accepted retry returns an INCOMPLETE or INTERRUPTED run to ADVOCATES_RUNNING or JUDGES_RUNNING.
 
-COMPLETED means all seven agents have completed successfully and passed validation.
+COMPLETED means all four advocates and all three judges have completed successfully and passed validation.
 
-An INCOMPLETE run may be resumed through an eligible retry, changing its run status to the appropriate running state. COMPLETED and FAILED are terminal.
+An INCOMPLETE run is settled: automatic execution has stopped because required agent output is unsuccessful. An eligible manual retry may still exist (the affected agent has used fewer than two attempts). An accepted retry changes the run back to the appropriate running state (ADVOCATES_RUNNING for an advocate; JUDGES_RUNNING for a judge). After two attempts for an agent no additional attempt is permitted within that run; if no agent can be retried the run stays INCOMPLETE permanently and a new run is required.
+
+INTERRUPTED means an unfinished run was interrupted by a backend restart. It is settled and recoverable through the same retry mechanism within the two-attempt limit. FAILED is reserved for unrecoverable setup failures. A settled INCOMPLETE run is never reclassified as INTERRUPTED.
+
+If an advocate fails, judges must not start. If a judge fails, preserve all successful judge results.
 
 Full state-transition rules are defined in specification/API_CONTRACT.md.
 
@@ -497,7 +518,9 @@ Full state-transition rules are defined in specification/API_CONTRACT.md.
 
 The application provides a retry mechanism governed by the following rules:
 
-- Eligible execution statuses for retry: FAILED, TIMED_OUT and INVALID_OUTPUT.
+- Eligible execution statuses for retry: FAILED, TIMED_OUT and INVALID_OUTPUT. PROCESS_INTERRUPTED is a structured error code of a FAILED attempt.
+- A retry is accepted only while the run is INCOMPLETE or INTERRUPTED.
+- An agent that has no attempt record (possible only after an interruption) is started through the same endpoint as attempt 1; this does not consume its retry.
 - Maximum two attempts per agent per run: one initial execution and at most one retry.
 - Every attempt creates a new agent execution record. Earlier attempts are never overwritten or deleted.
 - A COMPLETED execution is never retried.
@@ -506,19 +529,27 @@ The application provides a retry mechanism governed by the following rules:
 - A judge retry must use the same original charge sheet, the same four validated advocate arguments and the same judge-specific profile and instructions.
 - A retry never shares another agent's conversation history.
 - A retry within the permitted limit stays within the same run and retains the original run ID.
-- If the retry limit is exhausted, the execution remains unsuccessful and the run remains INCOMPLETE; a new run is required.
+- After two attempts for an agent, no additional attempt is permitted within that run; the execution remains unsuccessful and the run remains INCOMPLETE (or INTERRUPTED); a new run is required.
+- Advocate failure always blocks the judge stage until all four advocate arguments are valid. Judge failure preserves the other judges' outputs.
+- Judge retries use their original input package and an isolated context.
 - Retries must be recorded separately and must not overwrite the original failure record.
 
 ## 7.4 Interruption handling
 
-When the backend restarts and finds executions left in RUNNING by a previous process, the application must:
+When the backend restarts, the startup reconciliation mechanism must:
 
-- Preserve the original execution records.
-- Mark them FAILED with a clear structured error code such as PROCESS_INTERRUPTED.
-- Set the parent run to INTERRUPTED if the workflow was not complete.
-- Retain all successfully completed outputs.
-- Permit recovery only through the approved retry policy.
-- Never mark an interrupted run as completed.
+- Inspect all runs in CREATED, ADVOCATES_RUNNING and JUDGES_RUNNING, including runs whose first agent execution record has not yet been created.
+- For unfinished executions from an earlier process: PENDING attempts and RUNNING attempts must be marked FAILED with a clear structured error code such as PROCESS_INTERRUPTED.
+- Preserve all existing completed outputs and original attempt records (terminal attempts are never modified).
+- Do not automatically replay an agent call.
+- Mark affected unfinished runs INTERRUPTED.
+- Record an audit event describing the interruption.
+- Settled INCOMPLETE runs must not be incorrectly classified as INTERRUPTED.
+- Ensure no run remains indefinitely stuck in an active state (CREATED, ADVOCATES_RUNNING or JUDGES_RUNNING) after reconciliation.
+
+Dispatch failure after commit: if orchestration cannot start before any agent execution record exists, the committed run becomes FAILED. If the four initial advocate PENDING records exist and dispatch of an individual call fails, only that attempt is set to FAILED (INTERNAL_ERROR, with `completed_at`); the other advocate calls continue, and the normal settlement rule applies only after all advocate attempts are terminal (any unsuccessful advocate makes the run INCOMPLETE, and judges do not start until all four valid arguments exist). A failed dispatch of a retry/start fails the new attempt the same way. All attempt and audit records are preserved; no run stays CREATED and no attempt stays PENDING indefinitely (API_CONTRACT.md §7.3, §7.7).
+
+A run that has no execution record at restart becomes INTERRUPTED like any other unfinished run; its agents are then started one at a time through the retry endpoint (attempt 1, no retry consumed). Every other recovery follows the approved two-attempt policy.
 
 The startup reconciliation mechanism is described in ARCHITECTURE.md §9.3 and API_CONTRACT.md.
 
@@ -596,18 +627,18 @@ Design must prioritise clarity, legibility and predictable interaction.
 The backend must expose documented API endpoints for:
 
 - Health checking.
-- Charge-sheet submission.
-- Starting a Tribunal run.
-- Retrieving run status.
-- Retrieving completed advocate arguments.
-- Retrieving judicial verdicts.
+- Retrieving the official case.
+- Charge-sheet submission and starting a Tribunal run (a single endpoint; there is no separate submission endpoint).
+- Retrieving run status, the completed advocate arguments and the judicial verdicts (one run-status endpoint).
 - Retrieving historical runs.
+- Retrieving the audit trail with sanitized input snapshots.
+- Retrying or recovering an agent execution.
 
 The definitive routes, request and response schemas, error envelope and status codes are defined in specification/API_CONTRACT.md. That contract is authoritative for all API work.
 
 API responses must use structured JSON.
 
-Run-creating endpoints require the shared access code in the `X-Tribunal-Access-Code` request header and are subject to the daily run limit (maximum three new runs per UTC calendar day per deployment, HTTP 429 when exceeded; retries do not count). See §11 and ADR-010.
+Run history, run, audit and retry endpoints and the run-creating endpoint require the shared access code in the `X-Tribunal-Access-Code` request header. Run creation is also subject to idempotency (`Idempotency-Key`) and the daily run limit (maximum three new runs per UTC calendar day per deployment, enforced atomically in PostgreSQL, HTTP 429 when exceeded; retries do not count). See §11 and ADR-010.
 
 The frontend must retrieve all actual agent results from the backend.
 
@@ -680,7 +711,9 @@ Testing must verify:
 - Advocate retries are rejected once judicial proceedings have begun.
 - Advocate failure prevents the judge stage from starting.
 - Judge failure preserves the other judges' results.
-- Interrupted executions are reconciled truthfully after a backend restart (PROCESS_INTERRUPTED; run INTERRUPTED; never marked completed).
+- Interrupted executions are reconciled truthfully after a backend restart (PROCESS_INTERRUPTED; run INTERRUPTED; never marked completed), including runs with no execution record.
+- Background-dispatch failure: no agent record yet sets the run FAILED; a failed dispatch of one initial advocate call fails only that attempt (INTERNAL_ERROR) while the other advocates continue and the run settles to INCOMPLETE only after all advocate attempts are terminal; a failed dispatch of a retry/start fails the new attempt and settles the run.
+- Judge input packages are inspected by automated tests (identical charge sheet and advocate arguments, only their own profile, no other judge's output).
 
 ## Integration
 
@@ -690,7 +723,14 @@ Testing must verify:
 - Database records match completed executions.
 - Historical runs can be retrieved.
 - Access-code enforcement rejects missing or invalid codes.
-- The daily run limit is enforced server-side and returns HTTP 429.
+- Official charge-sheet fields cannot be altered (HTTP 422).
+- Idempotent replays return the existing run; a reused key with a different body returns IDEMPOTENCY_CONFLICT.
+- The daily run limit is enforced server-side and atomically, and returns HTTP 429.
+- The audit data reconstructs exactly what each agent received and returned.
+
+## Manual semantic verification
+
+Automated checks cover structure only. Before the project is accepted, a human reviewer completes the checklist in AGENT_PROTOCOL.md §15 (evidence boundary, no hindsight, predictions labelled, philosophical fidelity, fact-based reasoning, fair opposing arguments, no fabricated quotations). Passing structural validation does not prove factual or philosophical accuracy.
 
 ## Deployment
 

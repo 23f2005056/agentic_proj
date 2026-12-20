@@ -2,8 +2,8 @@
 
 **Repository:** `agentic_proj`
 **Case ID:** TRB-JS-001
-**Project status:** Documentation baseline complete (Milestone 1); implementation not started
-**Last updated:** 20 December 2026 (Milestone 1: API contract and documentation reconciliation)
+**Project status:** Documentation baseline (Milestone 1) revised after the final documentation review; pending human owner review; implementation not started
+**Last updated:** 20 December 2026 (Milestone 1: final documentation review)
 
 ---
 
@@ -25,15 +25,17 @@ The system must never combine the three verdicts. The final judgment remains wit
 
 **Deceased:** Daenerys Targaryen
 
-**Decision:** Jon Snow intentionally stabbed Daenerys to death in the throne room after the fall of King's Landing.
+**Decision:** Jon Snow intentionally stabbed Daenerys in the throne room after the fall of King's Landing.
 
-**Question:** Was Jon justified in killing Daenerys, based on what he knew at that moment and what he could sensibly expect to happen next?
+**Question:** Was Jon Snow justified in killing Daenerys, based on what he knew at that moment and what he could sensibly expect to happen next?
 
 **Allowed verdicts:**
 - JUSTIFIED
 - NOT JUSTIFIED
 
 **Evidence boundary:** HBO television series through Season 8, Episode 6.
+
+The case id, defendant, deceased, decision, question and evidence boundary are immutable server-side values; submitted values must match exactly (HTTP 422 otherwise). The optional `notes` field is kept for audit only, as untrusted data; it is never given to an agent, is retained permanently and is readable by every holder of the shared access code, so the UI warns users not to enter sensitive personal information.
 
 Real-world criminal law is excluded.
 
@@ -51,9 +53,11 @@ Real-world criminal law is excluded.
 
 ### Independent Judges
 
-5. Judge A — Duty and Right, based on Immanuel Kant.
-6. Judge B — Harm and Liberty, based on John Stuart Mill.
-7. Judge C — Power and Responsibility, based on Hannah Arendt.
+5. JUD-01 Judge A — Duty and Right (Kant-inspired).
+6. JUD-02 Judge B — Harm and Liberty (Mill-inspired).
+7. JUD-03 Judge C — Power and Responsibility (Arendt-inspired).
+
+Advocates are ADV-01 Jon Snow, ADV-02 Tyrion Lannister, ADV-03 Daenerys Targaryen and ADV-04 Grey Worm.
 
 The judges use the specified philosophical principles as working frameworks. They must not claim to represent the actual opinions of these philosophers.
 
@@ -72,6 +76,16 @@ The judges use the specified philosophical principles as working frameworks. The
 - Execute judges independently.
 - Never provide one judge with another judge's verdict or reasoning.
 - Never average, merge or automatically select a winning verdict.
+- Each judge is a separate model call with its own context; automated tests inspect the actual judge input packages.
+
+### Run states and retry
+
+- Run states: CREATED, ADVOCATES_RUNNING, JUDGES_RUNNING, COMPLETED, INCOMPLETE, FAILED, INTERRUPTED.
+- Agent statuses: PENDING, RUNNING, COMPLETED, FAILED, TIMED_OUT, INVALID_OUTPUT.
+- Maximum two attempts per agent per run; every attempt has its own `agent_executions` record. Retry is allowed only for FAILED, TIMED_OUT or INVALID_OUTPUT attempts while the run is INCOMPLETE or INTERRUPTED.
+- INCOMPLETE is settled: automatic execution has stopped because required agent output is unsuccessful; an eligible retry may still exist. An accepted retry returns the run to a running state.
+- Advocate failure blocks the judges. Judge failure preserves the other judges' results.
+- On backend restart, unfinished runs become INTERRUPTED and abandoned attempts FAILED (PROCESS_INTERRUPTED); nothing is replayed automatically. Recovery is through the retry endpoint.
 
 ### Required advocate output
 
@@ -145,11 +159,13 @@ Design decisions must prioritize clarity and usability over decoration.
 
 Adopted architecture (recorded in `specification/DECISIONS.md`, ADR-001 to ADR-012; the API contract is `specification/API_CONTRACT.md`):
 
-- Frontend: React with Vite and TypeScript.
+- Frontend: React with Vite and TypeScript. The access code is held in memory only and sent in `X-Tribunal-Access-Code`.
 - Backend: Python 3.12 with FastAPI.
 - Language model access: OpenRouter (`OPENROUTER_API_KEY`), initial model `qwen/qwen4-35b-a3b` for all seven agents, subject to the verification checklist in ADR-007.
 - Validation: Pydantic.
-- Persistence: Supabase PostgreSQL, with SQLAlchemy (synchronous, Psycopg driver) and Alembic migrations.
+- Persistence: Supabase PostgreSQL, with SQLAlchemy (synchronous, Psycopg driver) and Alembic migrations. Initial tables: `case_runs`, `agent_executions`, `audit_events`.
+- Provider requests time out after `TRIBUNAL_AGENT_TIMEOUT_SECONDS` (default 120), producing TIMED_OUT.
+- Access protection: shared access code (`TRIBUNAL_ACCESS_CODE`), idempotent run creation and at most three new runs per UTC day, enforced atomically in PostgreSQL.
 - Hosting: Render Static Site (frontend) and Render Web Service (backend).
 - Source control: Git and public GitHub.
 - Coding agent: OpenCode.
@@ -229,8 +245,11 @@ Completed:
 - Initial documentation commits.
 - API contract defined (`specification/API_CONTRACT.md`).
 - Milestone 1 documentation reconciliation: escaped-Markdown defects repaired, judge evidence-rule inputs added, stage mapping defined, canonical state tokens aligned, run-level state model, retry policy, interruption handling, access-code protection and daily run limit recorded across all documents.
+- Final Milestone 1 documentation review (20 December 2026, uncommitted working-tree changes): run-state and retry rules unified across all seven documents (INCOMPLETE as a settled state with settlement rule, two-attempt limit, recovery of CREATED runs with no execution record through the retry endpoint), canonical charge-sheet integrity, idempotency and atomic daily quota transaction, audit snapshot and database contract completed, duplicate and contradictory passages removed.
+- Milestone 1 final patch (uncommitted): background-dispatch failure handling, canonical decision wording, notes privacy warning, timeout configuration and manual semantic review checklist.
 
 Pending:
+- Human owner review and approval of the revised Milestone 1 documents.
 - OpenCode configuration.
 - Application implementation (backend, frontend, orchestration).
 - Testing.
