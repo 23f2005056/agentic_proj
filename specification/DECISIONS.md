@@ -1,8 +1,8 @@
 # THE TRIBUNAL — ARCHITECTURE DECISIONS
 
-**Project ID:** TRB-JS-001  
-**Version:** 1.1  
-**Date:** 20 December 2026  
+**Project ID:** TRB-JS-001
+**Version:** 1.1
+**Date:** 20 December 2026
 **Status:** Adopted defaults, subject to implementation verification. ADR-008 to ADR-012 approved by the project owner (Milestone 1).
 
 ## ADR-001: LLM Provider

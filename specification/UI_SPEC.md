@@ -1,8 +1,8 @@
 # THE TRIBUNAL — USER INTERFACE SPECIFICATION
 
-**Project ID:** TRB-JS-001  
-**Document:** UI Specification  
-**Version:** 1.1  
+**Project ID:** TRB-JS-001
+**Document:** UI Specification
+**Version:** 1.1
 **Status:** Approved baseline — Milestone 1 reconciliation, subject to implementation verification
 
 ---

@@ -1,10 +1,10 @@
 # THE TRIBUNAL — API CONTRACT
 
-**Project ID:** TRB-JS-001  
-**Document:** API Contract  
-**Version:** 1.0  
-**Date:** 20 December 2026  
-**Status:** Approved baseline — Milestone 1; authoritative for all API and database implementation  
+**Project ID:** TRB-JS-001
+**Document:** API Contract
+**Version:** 1.0
+**Date:** 20 December 2026
+**Status:** Approved baseline — Milestone 1; authoritative for all API and database implementation
 **Companion documents:** `PROJECT_SPEC.md`, `AGENT_PROTOCOL.md`, `UI_SPEC.md`, `ARCHITECTURE.md`, `DECISIONS.md` (ADR-001 to ADR-012)
 
 ---

@@ -2,9 +2,9 @@
 
 ## Seven-Agent Execution and Isolation Protocol
 
-**Protocol ID:** TRB-PROTOCOL-001  
-**Version:** 1.1  
-**Status:** Approved baseline — Milestone 1 reconciliation, subject to implementation verification  
+**Protocol ID:** TRB-PROTOCOL-001
+**Version:** 1.1
+**Status:** Approved baseline — Milestone 1 reconciliation, subject to implementation verification
 **Case:** TRB-JS-001
 
 ---

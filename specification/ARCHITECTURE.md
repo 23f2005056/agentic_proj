@@ -1,8 +1,8 @@
 # THE TRIBUNAL — TECHNICAL ARCHITECTURE
 
-**Project ID:** TRB-JS-001  
-**Document:** Technical Architecture  
-**Version:** 1.1  
+**Project ID:** TRB-JS-001
+**Document:** Technical Architecture
+**Version:** 1.1
 **Status:** Approved baseline — reconciled with DECISIONS.md (ADR-001 to ADR-012); subject to actual implementation verification
 
 ---

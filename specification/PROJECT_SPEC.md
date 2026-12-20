@@ -1,12 +1,12 @@
 # THE TRIBUNAL
 ## Formal Project Specification
 
-**Project:** Tribunal — Agentic Software Engineering  
-**Repository:** agentic_proj  
-**Case ID:** TRB-JS-001  
-**Specification Version:** 1.1  
-**Status:** Approved baseline — Milestone 1 reconciliation, subject to implementation verification  
-**Date:** 19 December 2026  
+**Project:** Tribunal — Agentic Software Engineering
+**Repository:** agentic_proj
+**Case ID:** TRB-JS-001
+**Specification Version:** 1.1
+**Status:** Approved baseline — Milestone 1 reconciliation, subject to implementation verification
+**Date:** 19 December 2026
 **Revised:** 20 December 2026
 
 ---

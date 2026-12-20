@@ -1,8 +1,8 @@
 # THE TRIBUNAL — PROJECT CONTEXT
 
-**Repository:** `agentic_proj`  
-**Case ID:** TRB-JS-001  
-**Project status:** Documentation baseline complete (Milestone 1); implementation not started  
+**Repository:** `agentic_proj`
+**Case ID:** TRB-JS-001
+**Project status:** Documentation baseline complete (Milestone 1); implementation not started
 **Last updated:** 20 December 2026 (Milestone 1: API contract and documentation reconciliation)
 
 ---
