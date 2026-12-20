@@ -2,8 +2,8 @@
 
 **Repository:** `agentic_proj`  
 **Case ID:** TRB-JS-001  
-**Project status:** Initial setup  
-**Last updated:** 19 December 2026
+**Project status:** Documentation baseline complete (Milestone 1); implementation not started  
+**Last updated:** 20 December 2026 (Milestone 1: API contract and documentation reconciliation)
 
 ---
 
@@ -143,16 +143,18 @@ Design decisions must prioritize clarity and usability over decoration.
 
 ## 9. Technology Direction
 
-Proposed architecture:
+Adopted architecture (recorded in `specification/DECISIONS.md`, ADR-001 to ADR-012; the API contract is `specification/API_CONTRACT.md`):
 
-- Frontend: React with Vite.
-- Backend: Python with FastAPI.
-- Language model access: OpenRouter, subject to configuration and availability.
-- Persistence: A suitable database selected during architecture design.
+- Frontend: React with Vite and TypeScript.
+- Backend: Python 3.12 with FastAPI.
+- Language model access: OpenRouter (`OPENROUTER_API_KEY`), initial model `qwen/qwen4-35b-a3b` for all seven agents, subject to the verification checklist in ADR-007.
+- Validation: Pydantic.
+- Persistence: Supabase PostgreSQL, with SQLAlchemy (synchronous, Psycopg driver) and Alembic migrations.
+- Hosting: Render Static Site (frontend) and Render Web Service (backend).
 - Source control: Git and public GitHub.
 - Coding agent: OpenCode.
 
-These are proposed implementation choices and must be documented and verified before implementation.
+These choices are adopted defaults and must be verified through the ADR-007 checklist before and during implementation. The architecture baseline is approved subject to actual implementation verification.
 
 ## 10. Development Environment
 
@@ -219,15 +221,19 @@ Completed:
 - GitHub remote configured.
 - `.gitignore` created.
 - Initial project directories created.
+- Formal project specification (`specification/PROJECT_SPEC.md`).
+- Detailed agent protocol (`specification/AGENT_PROTOCOL.md`).
+- Interface specification (`specification/UI_SPEC.md`).
+- Technical architecture (`specification/ARCHITECTURE.md`).
+- Architecture decisions recorded (`specification/DECISIONS.md`, ADR-001 to ADR-012).
+- Initial documentation commits.
+- API contract defined (`specification/API_CONTRACT.md`).
+- Milestone 1 documentation reconciliation: escaped-Markdown defects repaired, judge evidence-rule inputs added, stage mapping defined, canonical state tokens aligned, run-level state model, retry policy, interruption handling, access-code protection and daily run limit recorded across all documents.
 
 Pending:
-- Formal project specification.
-- Detailed agent protocol.
-- Interface specification.
-- Architecture decisions.
-- Initial documentation commit.
 - OpenCode configuration.
-- Application implementation.
-- Testing and deployment.
+- Application implementation (backend, frontend, orchestration).
+- Testing.
+- Deployment and final verification.
 
 **Important:** This file is a maintained project context document. Update it whenever an important project decision, architectural change or development milestone occurs.

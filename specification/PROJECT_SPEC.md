@@ -4,9 +4,10 @@
 **Project:** Tribunal — Agentic Software Engineering  
 **Repository:** agentic_proj  
 **Case ID:** TRB-JS-001  
-**Specification Version:** 1.0  
-**Status:** Initial specification  
-**Date:** 19 December 2026
+**Specification Version:** 1.1  
+**Status:** Approved baseline — Milestone 1 reconciliation, subject to implementation verification  
+**Date:** 19 December 2026  
+**Revised:** 20 December 2026
 
 ---
 
@@ -247,9 +248,10 @@ Must not defend the execution of prisoners.
 Each judge must receive:
 
 1. The official charge sheet.
-2. All four completed advocate arguments.
+2. All four validated advocate arguments.
 3. Their own judge profile.
-4. The required verdict output format.
+4. The evidence rules.
+5. The required verdict output format.
 
 Each judge must execute separately.
 
@@ -387,6 +389,7 @@ Each judge receives:
 - The original charge sheet.
 - All four validated advocate arguments.
 - Their own philosophical profile.
+- The evidence rules.
 - The judge output schema.
 
 The three judges must execute independently.
@@ -425,18 +428,35 @@ All three verdicts must remain separate.
 
 The application must never produce an automatic consensus verdict.
 
+## 6.7 Stage mapping
+
+The project documents describe the workflow using three stage decompositions. The canonical mapping is:
+
+| This specification (Stage 1–6) | AGENT_PROTOCOL.md (Stage A–C) | UI_SPEC.md (Stage 1–5) |
+|---|---|---|
+| 1 — Charge submission | Run creation (entry point) | 1 — Case Review, followed by submission |
+| 2 — Advocate execution | A — Advocate execution | 2 — Advocate Proceedings |
+| 3 — Advocate validation | B — Advocate validation | 3 — Advocate Validation |
+| 4 — Judge execution | C — Judicial execution | 4 — Judicial Proceedings |
+| 5 — Judge validation | C — Judicial execution (validation) | 4 — Judicial Proceedings |
+| 6 — Final presentation | Presentation of separate results | 5 — Judgment Presentation |
+
+UI Stage 1 (Case Review) is a frontend-only stage with no backend execution; backend execution begins with Stage 2 of this specification (charge submission and run creation).
+
 # 7. Failure Handling
 
 Failure handling is a critical system requirement.
 
-The application must distinguish:
+## 7.1 Per-agent execution states
 
-- Pending.
-- Running.
-- Completed.
-- Failed.
-- Invalid output.
-- Timed out.
+The application must distinguish, using these canonical per-agent status tokens:
+
+- PENDING
+- RUNNING
+- COMPLETED
+- FAILED
+- TIMED_OUT
+- INVALID_OUTPUT
 
 If an advocate fails, the application must not silently invent an argument.
 
@@ -444,9 +464,63 @@ If a judge fails, the application must not insert a default verdict.
 
 A partial run must be clearly identified as incomplete.
 
-The application may provide a retry mechanism, but retries must be recorded separately and must not overwrite the original failure record.
-
 A user must be able to distinguish an actual verdict from a missing result.
+
+## 7.2 Run-level states
+
+Each run additionally has one of these run-level states:
+
+- CREATED
+- ADVOCATES_RUNNING
+- JUDGES_RUNNING
+- COMPLETED
+- INCOMPLETE
+- FAILED
+- INTERRUPTED
+
+Normal workflow: CREATED → ADVOCATES_RUNNING → JUDGES_RUNNING → COMPLETED.
+
+Failure behaviour:
+
+- Exhausted advocate failure (two unsuccessful attempts) → INCOMPLETE; no judges start.
+- Exhausted judge failure (two unsuccessful attempts) → INCOMPLETE; successful judge results remain available.
+- Unrecoverable setup failure before execution → FAILED.
+- Process restart with unfinished executions → INTERRUPTED.
+
+COMPLETED means all seven agents have completed successfully and passed validation.
+
+An INCOMPLETE run may be resumed through an eligible retry, changing its run status to the appropriate running state. COMPLETED and FAILED are terminal.
+
+Full state-transition rules are defined in specification/API_CONTRACT.md.
+
+## 7.3 Retry policy
+
+The application provides a retry mechanism governed by the following rules:
+
+- Eligible execution statuses for retry: FAILED, TIMED_OUT and INVALID_OUTPUT.
+- Maximum two attempts per agent per run: one initial execution and at most one retry.
+- Every attempt creates a new agent execution record. Earlier attempts are never overwritten or deleted.
+- A COMPLETED execution is never retried.
+- Advocate retries are permitted only before judicial proceedings begin. A completed advocate argument cannot be changed after judges have consumed it; changing it requires a new Tribunal run.
+- Judge retries are permitted independently while the retry limit remains.
+- A judge retry must use the same original charge sheet, the same four validated advocate arguments and the same judge-specific profile and instructions.
+- A retry never shares another agent's conversation history.
+- A retry within the permitted limit stays within the same run and retains the original run ID.
+- If the retry limit is exhausted, the execution remains unsuccessful and the run remains INCOMPLETE; a new run is required.
+- Retries must be recorded separately and must not overwrite the original failure record.
+
+## 7.4 Interruption handling
+
+When the backend restarts and finds executions left in RUNNING by a previous process, the application must:
+
+- Preserve the original execution records.
+- Mark them FAILED with a clear structured error code such as PROCESS_INTERRUPTED.
+- Set the parent run to INTERRUPTED if the workflow was not complete.
+- Retain all successfully completed outputs.
+- Permit recovery only through the approved retry policy.
+- Never mark an interrupted run as completed.
+
+The startup reconciliation mechanism is described in ARCHITECTURE.md §9.3 and API_CONTRACT.md.
 
 # 8. User Interface Requirements
 
@@ -529,9 +603,11 @@ The backend must expose documented API endpoints for:
 - Retrieving judicial verdicts.
 - Retrieving historical runs.
 
-Exact routes and response schemas must be finalised in the architecture specification.
+The definitive routes, request and response schemas, error envelope and status codes are defined in specification/API_CONTRACT.md. That contract is authoritative for all API work.
 
 API responses must use structured JSON.
+
+Run-creating endpoints require the shared access code in the `X-Tribunal-Access-Code` request header and are subject to the daily run limit (maximum three new runs per UTC calendar day per deployment, HTTP 429 when exceeded; retries do not count). See §11 and ADR-010.
 
 The frontend must retrieve all actual agent results from the backend.
 
@@ -573,8 +649,11 @@ Commit messages must explain what changed and why.
 - `.env` must not be committed.
 - `.env.example` must contain placeholders only.
 - The frontend must never receive provider secrets.
+- The shared access code must be stored in the backend environment variable `TRIBUNAL_ACCESS_CODE`, validated server-side with a constant-time comparison, and never logged, stored in audit records, or included in responses (ADR-010).
+- The user enters the access code through the application interface; the frontend holds it in memory only (no localStorage, sessionStorage, cookies, URLs or build-time embedding) and sends it in the `X-Tribunal-Access-Code` request header over HTTPS.
+- The daily run limit (maximum three new runs per UTC calendar day per deployment) must be enforced server-side, with HTTP 429 when exceeded; retries do not count as new runs (ADR-010). This is a configurable safeguard, not a user-account system.
 - User-submitted data must be validated.
-- Errors must not expose secret values.
+- Errors must not expose secret values, internal stack traces or provider credentials.
 - Database access must be handled safely.
 - Deployment configuration must be documented.
 
@@ -597,6 +676,11 @@ Testing must verify:
 - Timeouts are represented correctly.
 - Failed runs do not become verdicts.
 - Retries are recorded.
+- The two-attempt limit per agent per run is enforced.
+- Advocate retries are rejected once judicial proceedings have begun.
+- Advocate failure prevents the judge stage from starting.
+- Judge failure preserves the other judges' results.
+- Interrupted executions are reconciled truthfully after a backend restart (PROCESS_INTERRUPTED; run INTERRUPTED; never marked completed).
 
 ## Integration
 
@@ -605,6 +689,8 @@ Testing must verify:
 - Real model outputs appear in the interface.
 - Database records match completed executions.
 - Historical runs can be retrieved.
+- Access-code enforcement rejects missing or invalid codes.
+- The daily run limit is enforced server-side and returns HTTP 429.
 
 ## Deployment
 
