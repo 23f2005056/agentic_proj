@@ -2,7 +2,20 @@
 
 The Tribunal evaluates a historical decision from the HBO series *Game of Thrones* (case TRB-JS-001, the judgment of Jon Snow) through four advocate agents and three independent judge agents, each issuing a separate reasoned verdict. The human user keeps the final judgment.
 
-**Current stage: backend and database foundation only.** The repository contains the specifications, a minimal FastAPI application with configuration and a health-check endpoint, and the database layer (SQLAlchemy models and an Alembic migration). There is no LLM provider integration, no agents, no run creation and no frontend yet, and the database has not been verified against a real PostgreSQL server. The Tribunal itself is not functional.
+**Current stage: backend, database and provider foundation only.** Implemented so far:
+
+- A FastAPI backend foundation with configuration and a health-check endpoint.
+- A PostgreSQL database layer (SQLAlchemy models and an Alembic migration).
+- An asynchronous OpenRouter provider adapter (`backend/app/providers/`) for Qwen4 35B A3B (`qwen/qwen4-35b-a3b`). It sends strict JSON Schema structured-output requests, enforces one total request deadline, and does no retries and no model fallback.
+
+The full automated test suite, which includes the adapter tests, reports 173 passed. All of it runs without network access or credentials.
+
+Not yet verified:
+
+- **No live OpenRouter request has been made;** the adapter is verified only against mocked transports.
+- **Real PostgreSQL connectivity has not been verified;** the migration has not been run against a real PostgreSQL server.
+
+Not yet implemented: the four advocate agents, the three judge agents, orchestration, the run endpoints and the React frontend. The complete Tribunal application is not yet functional.
 
 Authoritative requirements are in `context/` and `specification/` (start with `specification/API_CONTRACT.md`).
 
@@ -73,3 +86,6 @@ python -m pytest
 The tests use test-specific settings and need no credentials.
 
 **SQLite is used only by the automated tests.** The database tests create temporary, isolated SQLite files, apply the real Alembic migration to them and check the constraints, including the partial unique index. The PostgreSQL behaviour (JSONB, UUID, BIGSERIAL, partial indexes) is checked only by rendering the DDL and the offline migration SQL; **the migration has not been run against a real PostgreSQL server yet.** There is no SQLite fallback for the application itself.
+
+
+claude --resume 3e303cdf-802c-4abc-a78a-a8878c48bd4f
