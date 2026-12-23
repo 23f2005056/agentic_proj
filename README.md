@@ -2,20 +2,21 @@
 
 The Tribunal evaluates a historical decision from the HBO series *Game of Thrones* (case TRB-JS-001, the judgment of Jon Snow) through four advocate agents and three independent judge agents, each issuing a separate reasoned verdict. The human user keeps the final judgment.
 
-**Current stage: backend, database and provider foundation only.** Implemented so far:
+**Current stage: backend foundation and advocate-agent layer only.** Implemented so far:
 
 - A FastAPI backend foundation with configuration and a health-check endpoint.
 - A PostgreSQL database layer (SQLAlchemy models and an Alembic migration).
 - An asynchronous OpenRouter provider adapter (`backend/app/providers/`) for Qwen4 35B A3B (`qwen/qwen4-35b-a3b`). It sends strict JSON Schema structured-output requests, enforces one total request deadline, and does no retries and no model fallback.
+- The advocate-agent layer (`backend/app/agents/`): the four advocate definitions and profiles, prompts (version 1.0.0, frozen by a digest test), structural output validation, and execution of a single attempt with its database record and audit events. Nothing in the running application calls it yet.
 
-The full automated test suite, which includes the adapter tests, reports 173 passed. All of it runs without network access or credentials.
+The full automated test suite reports 301 passed with warnings treated as errors. Provider tests use mocks, and the suite runs without network access or credentials.
 
 Not yet verified:
 
-- **No live OpenRouter request has been made;** the adapter is verified only against mocked transports.
-- **Real PostgreSQL connectivity has not been verified;** the migration has not been run against a real PostgreSQL server.
+- **No live OpenRouter request has been made;** the adapter and advocates are verified only against mocked transports, and it is not known whether the provider accepts the strict output schema.
+- **Real PostgreSQL connectivity has not been verified;** the migration and the attempt records have not been run against a real PostgreSQL server.
 
-Not yet implemented: the four advocate agents, the three judge agents, orchestration, the run endpoints and the React frontend. The complete Tribunal application is not yet functional.
+Not yet implemented: the three judge agents, run orchestration, settlement, reconciliation, the Tribunal HTTP endpoints (only the health check exists) and the React frontend. The complete Tribunal application is not yet functional.
 
 Authoritative requirements are in `context/` and `specification/` (start with `specification/API_CONTRACT.md`).
 

@@ -2,8 +2,8 @@
 
 **Repository:** `agentic_proj`
 **Case ID:** TRB-JS-001
-**Project status:** Documentation baseline (Milestone 1) revised after the final documentation review; pending human owner review; implementation not started
-**Last updated:** 20 December 2026 (Milestone 1: final documentation review)
+**Project status:** Documentation baseline (Milestone 1) revised after the final documentation review; pending human owner review; implementation in progress (backend foundation and advocate-agent layer; see section 14)
+**Last updated:** 23 December 2026 (progress: advocate-agent layer)
 
 ---
 
@@ -245,14 +245,24 @@ Completed:
 - Initial documentation commits.
 - API contract defined (`specification/API_CONTRACT.md`).
 - Milestone 1 documentation reconciliation: escaped-Markdown defects repaired, judge evidence-rule inputs added, stage mapping defined, canonical state tokens aligned, run-level state model, retry policy, interruption handling, access-code protection and daily run limit recorded across all documents.
-- Final Milestone 1 documentation review (20 December 2026, uncommitted working-tree changes): run-state and retry rules unified across all seven documents (INCOMPLETE as a settled state with settlement rule, two-attempt limit, recovery of CREATED runs with no execution record through the retry endpoint), canonical charge-sheet integrity, idempotency and atomic daily quota transaction, audit snapshot and database contract completed, duplicate and contradictory passages removed.
-- Milestone 1 final patch (uncommitted): background-dispatch failure handling, canonical decision wording, notes privacy warning, timeout configuration and manual semantic review checklist.
+- Final Milestone 1 documentation review (20 December 2026, committed in 4d6b96e): run-state and retry rules unified across all seven documents (INCOMPLETE as a settled state with settlement rule, two-attempt limit, recovery of CREATED runs with no execution record through the retry endpoint), canonical charge-sheet integrity, idempotency and atomic daily quota transaction, audit snapshot and database contract completed, duplicate and contradictory passages removed.
+- Milestone 1 final patch (committed in 4d6b96e): background-dispatch failure handling, canonical decision wording, notes privacy warning, timeout configuration and manual semantic review checklist.
+- FastAPI backend foundation (committed in bf2d18c).
+- PostgreSQL database foundation: SQLAlchemy models and the initial Alembic migration (committed in c053e69).
+- Asynchronous OpenRouter provider adapter (committed and pushed in 59034cd).
+- Advocate-agent layer (implemented locally, not yet committed): four advocate definitions and profiles, prompt construction, structural output validation, and single-attempt execution with persistence and audit events.
+- Prompt version 1.0.0 approved and frozen, digest `sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7`.
+- Automated tests: 301 passed with warnings treated as errors (173 existing, 128 new). Provider tests use mocks.
+
+Not yet verified:
+- No live OpenRouter request has been made; strict provider-schema compatibility is unknown (ADR-007).
+- Behaviour on a real PostgreSQL server.
 
 Pending:
 - Human owner review and approval of the revised Milestone 1 documents.
 - OpenCode configuration.
-- Application implementation (backend, frontend, orchestration).
-- Testing.
+- Remaining application implementation: judges, run orchestration, settlement, reconciliation, Tribunal HTTP endpoints and frontend.
+- Testing of the remaining components and integration testing.
 - Deployment and final verification.
 
 **Important:** This file is a maintained project context document. Update it whenever an important project decision, architectural change or development milestone occurs.

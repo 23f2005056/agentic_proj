@@ -1,0 +1,47 @@
+"""Advocate registry: stable identities and roles (API_CONTRACT.md §2.1)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import MappingProxyType
+
+
+@dataclass(frozen=True)
+class AdvocateDefinition:
+    agent_id: str
+    name: str
+    role: str
+    side: str
+    profile_name: str
+
+
+ADVOCATES = (
+    AdvocateDefinition(
+        "ADV-01", "Jon Snow", "defence_advocate", "defence", "The reluctant protector"
+    ),
+    AdvocateDefinition(
+        "ADV-02", "Tyrion Lannister", "defence_advocate", "defence",
+        "The strategist who weighs outcomes",
+    ),
+    AdvocateDefinition(
+        "ADV-03", "Daenerys Targaryen", "prosecution_advocate", "prosecution",
+        "The betrayed queen",
+    ),
+    AdvocateDefinition(
+        "ADV-04", "Grey Worm", "prosecution_advocate", "prosecution",
+        "The soldier who demands justice",
+    ),
+)
+
+_BY_ID = MappingProxyType({a.agent_id: a for a in ADVOCATES})
+
+
+class UnknownAdvocateError(ValueError):
+    """The agent id is not one of the four advocates."""
+
+
+def get_advocate(agent_id: str) -> AdvocateDefinition:
+    try:
+        return _BY_ID[agent_id]
+    except KeyError:
+        raise UnknownAdvocateError("Unknown advocate agent id.") from None

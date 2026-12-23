@@ -83,9 +83,12 @@ Plan, implement, verify, then stop for human review before the next major task.
 - CLAUDE.md first committed as 0785291.
 - Milestone 2 Task 2, PostgreSQL database foundation (SQLAlchemy models, Alembic migration), committed as c053e69.
 - Asynchronous OpenRouter provider adapter (backend/app/providers/, tests/test_openrouter_provider.py) committed and pushed as 59034cd. It uses httpx.AsyncClient with one total asyncio.timeout deadline, strict JSON Schema requests, no retries and no model fallback.
-- Git state when last checked: HEAD 59034cd on main, equal to origin/main, with a clean working tree.
-- Tests: 173 passed in the last full test run (before commit 59034cd). A later audit only collected 173 tests and did not rerun them.
-- Not yet verified: no live OpenRouter request has been made, and the database has not been run against a real PostgreSQL server.
-- Not yet implemented: advocate and judge agents, orchestration, run endpoints, React frontend.
-- Next task: controlled live OpenRouter verification (needs separate human authorisation), followed by advocate-agent implementation.
+- CLAUDE.md aligned with the specifications, committed as fc2f5c5.
+- Advocate-agent layer (backend/app/agents/, tests/test_agents_registry.py, tests/test_advocate_*.py) implemented locally but NOT YET COMMITTED. It has the four advocate definitions and profiles, prompt construction, structural output validation, and single-attempt execution with persistence and audit events.
+- Prompt version 1.0.0 is frozen. Approved digest: sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7. Any wording change needs human review, a new PROMPT_VERSION and an appended digest in tests/test_advocate_prompts.py; never replace an existing digest.
+- Git state when last checked: HEAD fc2f5c5 on main; the advocate layer and progress documentation are uncommitted.
+- Tests: 301 passed in the last full run with warnings treated as errors (173 existing, 128 new). Provider tests use mocks.
+- Not yet verified: no live OpenRouter request has been made, strict OpenRouter schema compatibility is unknown (ADR-007), and nothing has been run against a real PostgreSQL server.
+- Not yet implemented: judges, run orchestration, settlement, reconciliation, the Tribunal HTTP endpoints (only GET /api/health exists), React frontend.
+- Next: human review and commit of the advocate layer. The live OpenRouter verification needs separate human authorisation.
 - The application has not been deployed.
