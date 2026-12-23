@@ -109,9 +109,14 @@ def create_judge_attempt(
         )
         for advocate_id in ADVOCATE_IDS
     )
-    return judge_stage.create_first_attempt(
-        session, run_id, agent_id, arguments, model_id=model_id
-    )
+    try:
+        return judge_stage.create_first_attempt(
+            session, run_id, agent_id, arguments, model_id=model_id
+        )
+    except JudgeSetupError as exc:
+        # The category only: the message is not guaranteed to be free of content.
+        logger.error("%s of run %s could not be set up: %s", agent_id, run_id, exc.category)
+        raise
 
 
 def settle(
@@ -151,7 +156,6 @@ def settle(
     except JudgeSetupError:
         # Nothing else is expected here. No database error is: the run is locked
         # and has no judge attempt, so a rejected row is a defect and propagates.
-        logger.error("The judges of run %s could not be set up.", run_id)
         change_status(session, run, "INCOMPLETE", reason="SETUP_FAILED")
         return ()
     change_status(session, run, "JUDGES_RUNNING")

@@ -1,7 +1,8 @@
 """Agent registry: stable identities and roles (API_CONTRACT.md §2.1).
 
-Judges have an identity here because the API lists all seven agents. Their
-profiles, prompts, schemas and execution are not implemented yet.
+This module holds identities only. Advocate instructions are in ``profiles`` and
+judge instructions in ``judge_profiles``; judges are executed by
+``app.orchestration.tribunal_judges``.
 """
 
 from __future__ import annotations

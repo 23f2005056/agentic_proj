@@ -3,6 +3,7 @@
 Needs local Docker; skipped otherwise (see conftest.postgres_server).
 """
 
+import json
 import threading
 import time
 from collections import Counter
@@ -29,11 +30,13 @@ from app.orchestration.creation import (
 )
 from app.orchestration.lifecycle import lock_run, settle
 from app.orchestration.retry import RetryNotEligibleError, accept_retry
+from app.orchestration.tribunal_judges import TribunalJudgeStage
 from tribunal_fakes import (
     ALL_ADVOCATES,
     MODEL,
     FakeClient,
     FakeJudgeStage,
+    advocate_output,
     events,
     execute_run,
     judge_setup_error,
@@ -65,6 +68,59 @@ def race(function, arguments):
 
     with ThreadPoolExecutor(len(arguments)) as pool:
         return list(pool.map(call, arguments))
+
+
+def finish_overlapping(factory, run_id, agent_ids, output, stage):
+    """Finish several RUNNING attempts in transactions that are all open at once.
+
+    Each transaction stops twice: after writing its result, and after settling but
+    before committing. It goes on only when every other one has reached the same
+    point or is waiting for a row lock, as reported by PostgreSQL. With the row
+    locks, one works and the rest wait. Without them, all would settle before any
+    had committed, none would see another's result and the run would never settle.
+    """
+    ids = {a: latest(factory, run_id)[a].id for a in agent_ids}
+    pids = {}
+    points = [(set(), threading.Event()) for _ in range(2)]  # agents there, go on
+
+    def stop(point, agent_id):
+        reached, go_on = points[point]
+        reached.add(agent_id)
+        assert go_on.wait(timeout=30)
+
+    def finish(agent_id):
+        with factory() as s, s.begin():
+            pids[agent_id] = s.scalar(text("SELECT pg_backend_pid()"))
+            finish_attempt(s, ids[agent_id], AttemptResult(
+                "COMPLETED", raw_output=agent_id, validated_output=output(agent_id)))
+            stop(0, agent_id)
+            created = settle(s, run_id, judge_stage=stage, model_id=MODEL)
+            stop(1, agent_id)
+            return created
+
+    def all_stopped(monitor, reached):
+        # Only waits for a row held by another transaction count: inserting also
+        # takes brief internal locks, which would end the wait too early.
+        waiting = set(monitor.scalars(text(
+            "SELECT pid FROM pg_locks WHERE NOT granted "
+            "AND locktype IN ('transactionid', 'tuple')")))
+        return len(pids) == len(agent_ids) and all(
+            a in reached or pids[a] in waiting for a in agent_ids)
+
+    with ThreadPoolExecutor(len(agent_ids)) as pool:
+        futures = [pool.submit(finish, a) for a in agent_ids]
+        try:
+            with factory() as monitor:
+                for reached, go_on in points:
+                    deadline = time.monotonic() + 20
+                    while not all_stopped(monitor, reached):  # a state to reach, not a delay
+                        assert time.monotonic() < deadline, "the transactions never overlapped"
+                        go_on.wait(0.01)
+                    go_on.set()
+        finally:
+            for _, go_on in points:
+                go_on.set()
+        return [f.result(timeout=30) for f in futures]
 
 
 def run_count(factory):
@@ -133,19 +189,49 @@ def test_concurrent_retries_of_one_agent_create_one_attempt(factory):
 @pytest.mark.parametrize("round_number", range(3))
 def test_advocates_finishing_together_settle_exactly_once(factory, round_number):
     run_id = seed_run(factory, "ADVOCATES_RUNNING", {a: ["RUNNING"] for a in ADVOCATE_IDS})
-    ids = [latest(factory, run_id)[a].id for a in ADVOCATE_IDS]
-
-    def finish(execution_id):
-        with factory() as s, s.begin():
-            finish_attempt(s, execution_id, AttemptResult(
-                "COMPLETED", raw_output="{}", validated_output={"ok": True}))
-            return settle(s, run_id, judge_stage=FakeJudgeStage(), model_id=MODEL)
-
-    results = race(finish, ids)
+    results = finish_overlapping(
+        factory, run_id, ADVOCATE_IDS, lambda a: {"ok": True}, FakeJudgeStage())
     assert sorted(len(r) for r in results) == [0, 0, 0, 3]
     assert transitions(factory, run_id) == [("ADVOCATES_RUNNING", "JUDGES_RUNNING")]
     assert {j: statuses(factory, run_id)[j] for j in JUDGE_IDS} == {
         j: (1, "PENDING") for j in JUDGE_IDS}
+
+
+def test_the_argument_block_does_not_depend_on_jsonb_key_order(factory):
+    run_id = execute_run(factory, FakeClient(), TribunalJudgeStage())
+    rows = latest(factory, run_id)
+    expected = list(advocate_output("ADV-01"))
+    assert list(rows["ADV-01"].validated_output) != expected  # JSONB reordered the keys
+    messages = {rows[j].input_snapshot["user_message"] for j in JUDGE_IDS}
+    assert len(messages) == 1
+    block = messages.pop().split("<advocate_arguments>")[1].split("</advocate_arguments>")[0]
+    assert [list(e["argument"]) for e in json.loads(block)] == [expected] * 4
+
+
+@pytest.mark.parametrize("round_number", range(3))
+def test_judges_finishing_together_settle_exactly_once(factory, round_number):
+    run_id = seed_run(factory, "JUDGES_RUNNING", {
+        **ALL_ADVOCATES, **{j: ["RUNNING"] for j in JUDGE_IDS}})
+    results = finish_overlapping(
+        factory, run_id, JUDGE_IDS, lambda j: {"own": j}, TribunalJudgeStage())
+    assert results == [()] * 3
+    assert transitions(factory, run_id) == [("JUDGES_RUNNING", "COMPLETED")]
+    rows = latest(factory, run_id)
+    assert {j: rows[j].validated_output for j in JUDGE_IDS} == {j: {"own": j} for j in JUDGE_IDS}
+
+
+def test_an_unusable_argument_rolls_back_only_to_the_savepoint(factory):
+    """The real stage: the last advocate's result commits, no judge row is written."""
+    run_id = seed_run(factory, "ADVOCATES_RUNNING", {**ALL_ADVOCATES, "ADV-04": ["RUNNING"]})
+    execution_id = latest(factory, run_id)["ADV-04"].id
+    with factory() as s, s.begin():
+        finish_attempt(s, execution_id, AttemptResult(
+            "COMPLETED", raw_output="{}", validated_output=advocate_output("ADV-04")))
+        assert settle(s, run_id, judge_stage=TribunalJudgeStage(), model_id=MODEL) == ()
+    assert statuses(factory, run_id) == {a: (1, "COMPLETED") for a in ADVOCATE_IDS}
+    assert latest(factory, run_id)["ADV-04"].validated_output == advocate_output("ADV-04")
+    assert run_status(factory, run_id) == "INCOMPLETE"
+    assert events(factory, run_id)[-1].event_data["reason"] == "SETUP_FAILED"
 
 
 def unstorable_row(session, execution):

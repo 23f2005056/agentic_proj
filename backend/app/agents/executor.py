@@ -1,4 +1,6 @@
-"""Execute one advocate attempt: one provider call, one terminal record.
+"""Execute one agent attempt: one provider call, one terminal record.
+
+Advocates and judges share this code and differ only in their validation rules.
 
 Nothing here retries, chooses another model, starts other agents or changes the
 run status. Database work happens in short units, each with its own session in a
@@ -23,6 +25,7 @@ from app.agents.attempts import (
     finish_attempt,
     start_attempt,
 )
+from app.agents.registry import get_advocate
 from app.agents.schemas import OutputValidationError, validate_advocate_output
 from app.db.models import AgentExecution
 from app.providers.errors import ProviderError
@@ -34,6 +37,8 @@ logger = logging.getLogger(__name__)
 # commit, with the run row locked, so that orchestration can apply the settlement
 # rule atomically (API_CONTRACT.md §8.2). It must only use the given session.
 TerminalHook = Callable[[Session, AgentExecution], None]
+# Returns the validated output, or raises OutputValidationError.
+OutputValidator = Callable[[Any, str], dict[str, Any]]
 
 
 class CompletionClient(Protocol):
@@ -78,15 +83,34 @@ async def execute_advocate_attempt(
     *,
     on_terminal: TerminalHook | None = None,
 ) -> AttemptOutcome:
-    """Run a PENDING advocate attempt to a terminal status.
+    """Run a PENDING advocate attempt to a terminal status; see execute_attempt."""
+    return await execute_attempt(
+        session_factory, client, execution_id,
+        require_agent=get_advocate, validate=validate_advocate_output, on_terminal=on_terminal,
+    )
 
+
+async def execute_attempt(
+    session_factory: sessionmaker[Session],
+    client: CompletionClient,
+    execution_id: uuid.UUID,
+    *,
+    require_agent: Callable[[str], object],
+    validate: OutputValidator,
+    on_terminal: TerminalHook | None = None,
+) -> AttemptOutcome:
+    """Run a PENDING attempt of one role to a terminal status.
+
+    ``require_agent`` raises if the attempt belongs to an agent of another role.
     Raises AttemptStateError, without calling the provider, if the attempt is not
     PENDING. If the surrounding task is cancelled during the provider call, the
     cancellation propagates and the attempt stays RUNNING for its owner (or
     startup reconciliation) to resolve.
     """
-    attempt_input = await asyncio.to_thread(_start, session_factory, execution_id)
-    result = await _call_and_validate(client, attempt_input)
+    attempt_input = await asyncio.to_thread(
+        _start, session_factory, execution_id, require_agent
+    )
+    result = await _call_and_validate(client, attempt_input, validate)
 
     recorded = False
     try:
@@ -112,9 +136,13 @@ async def execute_advocate_attempt(
     return AttemptOutcome(execution_id, result.execution_status, result.error_code)
 
 
-def _start(session_factory: sessionmaker[Session], execution_id: uuid.UUID) -> _Input:
+def _start(
+    session_factory: sessionmaker[Session],
+    execution_id: uuid.UUID,
+    require_agent: Callable[[str], object],
+) -> _Input:
     with session_factory() as session, session.begin():
-        execution = start_attempt(session, execution_id)
+        execution = start_attempt(session, execution_id, require_agent=require_agent)
         # Read from the stored snapshot, not re-rendered: what is audited is what
         # is sent, and a retry replays the original input.
         snapshot = execution.input_snapshot
@@ -140,7 +168,9 @@ def _finish(
             on_terminal(session, execution)
 
 
-async def _call_and_validate(client: CompletionClient, attempt_input: _Input) -> AttemptResult:
+async def _call_and_validate(
+    client: CompletionClient, attempt_input: _Input, validate: OutputValidator
+) -> AttemptResult:
     try:
         response = await client.complete_json(
             attempt_input.system_message,
@@ -156,7 +186,7 @@ async def _call_and_validate(client: CompletionClient, attempt_input: _Input) ->
             total_tokens=response.total_tokens,
         )
         try:
-            validated = validate_advocate_output(response.parsed, attempt_input.agent_id)
+            validated = validate(response.parsed, attempt_input.agent_id)
         except OutputValidationError as exc:
             return AttemptResult(
                 "INVALID_OUTPUT",

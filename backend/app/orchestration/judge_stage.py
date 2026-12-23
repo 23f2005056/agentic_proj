@@ -26,7 +26,13 @@ class JudgeSetupError(Exception):
     run then settles as INCOMPLETE and the advocates' results are kept
     (API_CONTRACT.md §8.2). Any other exception, including every database error,
     is treated as a defect and propagates.
+
+    ``category`` is a fixed label that is safe to log, never generated text.
     """
+
+    def __init__(self, message: str, *, category: str = "UNSPECIFIED") -> None:
+        super().__init__(message)
+        self.category = category
 
 
 @dataclass(frozen=True)

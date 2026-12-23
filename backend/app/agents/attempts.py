@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -151,10 +152,19 @@ def add_execution_event(
     session.flush()  # event ids define the chronological order
 
 
-def start_attempt(session: Session, execution_id: uuid.UUID) -> AgentExecution:
-    """PENDING -> RUNNING."""
+def start_attempt(
+    session: Session,
+    execution_id: uuid.UUID,
+    *,
+    require_agent: Callable[[str], object] = get_advocate,
+) -> AgentExecution:
+    """PENDING -> RUNNING.
+
+    ``require_agent`` raises for an agent of the other role, so an attempt is
+    never executed with the wrong output rules.
+    """
     execution = _lock_attempt(session, execution_id, "PENDING")
-    get_advocate(execution.agent_id)  # refuse judges before changing anything
+    require_agent(execution.agent_id)  # before changing anything
     execution.execution_status = "RUNNING"
     execution.started_at = datetime.now(timezone.utc)
     add_execution_event(session, execution, "EXECUTION_STARTED")

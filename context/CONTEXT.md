@@ -2,8 +2,8 @@
 
 **Repository:** `agentic_proj`
 **Case ID:** TRB-JS-001
-**Project status:** Documentation baseline (Milestone 1) revised after the final documentation review; pending human owner review; implementation in progress (backend foundation, advocate-agent layer and run orchestration; see section 14)
-**Last updated:** 23 December 2026 (progress: run orchestration)
+**Project status:** Documentation baseline (Milestone 1) revised after the final documentation review; pending human owner review; implementation in progress (backend with advocates, judges and run orchestration; see section 14)
+**Last updated:** 23 December 2026 (progress: judge agents)
 
 ---
 
@@ -248,28 +248,35 @@ Completed:
 - PostgreSQL database foundation: SQLAlchemy models and the initial Alembic migration (committed in c053e69).
 - Asynchronous OpenRouter provider adapter (committed and pushed in 59034cd).
 - Advocate-agent layer (committed and pushed in 2c76e2c): four advocate definitions and profiles, prompt construction, structural output validation, and single-attempt execution with persistence and audit events.
-- Prompt version 1.0.0 approved and frozen, digest `sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7`.
+- Advocate prompt version 1.0.0 approved and frozen, digest `sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7`.
 
-Latest committed checkpoint: a9fb3fc.
-
-Orchestration milestone, implemented locally, uncommitted and under human review:
-- Run orchestration and lifecycle: run creation, idempotency, daily quota, bounded advocate dispatch, settlement, user-initiated retries, startup reconciliation, read-only endpoints and error envelopes.
+- Run orchestration and lifecycle (committed in 2dd6980): run creation, idempotency, daily quota, bounded advocate dispatch, settlement, user-initiated retries, startup reconciliation, read-only endpoints and error envelopes.
 - Approved specification amendments: the audit API returns a redacted projection of the input snapshot (never the rendered prompts or raw output), and a judge-stage setup failure keeps every advocate result and makes the run INCOMPLETE with reason SETUP_FAILED.
-- The run creation and retry POST routes are written and tested but intentionally not registered in the deployed app until real judges exist.
+- The run creation and retry POST routes are written and tested but intentionally not registered in the deployed app until a live provider check has passed and been approved.
+
+Latest committed checkpoint: e9c040c.
+
+Judge milestone, approved in steps 1 and 2, implemented locally and uncommitted (final cleanup under human review):
+- Three judge profiles, prompts and the strict verdict schema. Judge prompt version 1.0.0 approved and frozen, digest `sha256:46a2f52d808b01e733b16990cbf5e6060d1c61e4dc48f76aebbca1b99d0ff884`.
+- The real judge stage (`TribunalJudgeStage`), running through the same execution code as the advocates, with isolated inputs and one byte-identical user message.
 
 Tests:
-- Full suite: 651 passed, none skipped, warnings treated as errors. Provider tests use mocks.
-- PostgreSQL: 107 of those tests ran against local PostgreSQL 17.12 (disposable container).
+- Full suite: 845 passed, none skipped, warnings treated as errors. Provider tests use mocks.
+- PostgreSQL: 145 of those tests ran against local PostgreSQL 17.12 (disposable container).
 
 Not verified:
 - Supabase or production database connectivity.
-- Live OpenRouter requests and strict provider-schema compatibility (ADR-007).
-- Deployment.
+- Live OpenRouter requests and strict provider-schema compatibility (ADR-007). No live call has been made.
+- Deployment. Nothing has been deployed.
+
+Known limitations and open questions:
+- Repeated manual START (J6): a permanently unusable stored advocate argument makes every START of a judge fail without creating an attempt, so no attempt limit applies. State is unchanged; only a new run helps. No policy has been decided.
+- ADR-001 ("controlled retry behaviour") and AGENT_PROTOCOL section 12.5 ("never retries automatically") are worded differently. Unresolved; needs a human decision. The code currently makes no automatic retries.
 
 Pending:
 - Human owner review and approval of the revised Milestone 1 documents.
 - OpenCode configuration.
-- Judge prompts, schemas, validation and execution (not implemented; only the interface and a test fake exist).
+- Live provider check, then registration of the run creation and retry routes (each needs separate authorisation).
 - React frontend.
 - Integration testing of the complete application, deployment and final verification.
 
