@@ -431,5 +431,3 @@ def test_a_dispatch_failure_before_the_response_reports_the_committed_state(
     assert uuid.UUID(details[0].pop("execution_id"))
     assert details == [{"run_id": str(run_id), "run_status": "INCOMPLETE", "attempt_number": 2,
                         "execution_status": "FAILED"}]
-
-
