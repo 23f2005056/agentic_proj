@@ -1,12 +1,24 @@
-"""API routes. Only the health check exists at this stage."""
+"""Read-only API routes (API_CONTRACT.md §7.1, §7.2, §7.4 to §7.6)."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+import uuid
+from typing import Annotated, Any
 
-from app.db.session import DatabaseNotConfiguredError, check_database, get_engine
+from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy.orm import Session
+
+from app.api.access import require_access_code
+from app.api.errors import not_found
+from app.api.views import audit_view, case_view, run_list_view, run_view
+from app.db.models import CASE_ID
+from app.db.session import DatabaseNotConfiguredError, check_database, get_engine, get_session
 
 router = APIRouter(prefix="/api")
+protected_router = APIRouter(prefix="/api", dependencies=[Depends(require_access_code)])
+
+DbSession = Annotated[Session, Depends(get_session)]
+Offset = Annotated[int, Query(ge=0, le=2_147_483_647)]
 
 
 @router.get("/health")
@@ -23,3 +35,48 @@ def health(request: Request) -> dict[str, str]:
     except DatabaseNotConfiguredError:
         engine = None
     return {"status": "ok", "database": "ok" if check_database(engine) else "unavailable"}
+
+
+@router.get("/cases/{case_id}")
+def get_case(case_id: str) -> dict[str, Any]:
+    if case_id != CASE_ID:
+        raise not_found()
+    return case_view()
+
+
+def parse_run_id(run_id: str) -> uuid.UUID:
+    """A malformed id names no run, so it is 404 like any other unknown id."""
+    try:
+        return uuid.UUID(run_id)
+    except ValueError:
+        raise not_found() from None
+
+
+@protected_router.get("/runs")
+def list_runs(
+    session: DbSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Offset = 0,
+) -> dict[str, Any]:
+    return run_list_view(session, limit, offset)
+
+
+@protected_router.get("/runs/{run_id}")
+def get_run(run_id: str, session: DbSession) -> dict[str, Any]:
+    view = run_view(session, parse_run_id(run_id))
+    if view is None:
+        raise not_found()
+    return view
+
+
+@protected_router.get("/runs/{run_id}/audit")
+def get_audit(
+    run_id: str,
+    session: DbSession,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Offset = 0,
+) -> dict[str, Any]:
+    view = audit_view(session, parse_run_id(run_id), limit, offset)
+    if view is None:
+        raise not_found()
+    return view

@@ -500,15 +500,16 @@ Failure behaviour:
 
 - An unsuccessful advocate (FAILED, TIMED_OUT or INVALID_OUTPUT) → when the advocate stage settles the run becomes INCOMPLETE; no judges start.
 - An unsuccessful judge → when the judge stage settles the run becomes INCOMPLETE; successful judge results remain available.
+- All four advocates completed but a judge input package cannot be built → INCOMPLETE; every advocate result is kept and the judges can be started by the user (specification/API_CONTRACT.md §8.2).
 - Unrecoverable setup failure before execution → FAILED.
 - Backend restart with an unfinished run → INTERRUPTED.
 - An accepted retry returns an INCOMPLETE or INTERRUPTED run to ADVOCATES_RUNNING or JUDGES_RUNNING.
 
 COMPLETED means all four advocates and all three judges have completed successfully and passed validation.
 
-An INCOMPLETE run is settled: automatic execution has stopped because required agent output is unsuccessful. An eligible manual retry may still exist (the affected agent has used fewer than two attempts). An accepted retry changes the run back to the appropriate running state (ADVOCATES_RUNNING for an advocate; JUDGES_RUNNING for a judge). After two attempts for an agent no additional attempt is permitted within that run; if no agent can be retried the run stays INCOMPLETE permanently and a new run is required.
+An INCOMPLETE run is settled: automatic execution has stopped because required agent output is unsuccessful, or because the judge stage could not be set up. An eligible manual retry may still exist (the affected agent has used fewer than two attempts). An accepted retry changes the run back to the appropriate running state (ADVOCATES_RUNNING for an advocate; JUDGES_RUNNING for a judge). After two attempts for an agent no additional attempt is permitted within that run; if no agent can be retried the run stays INCOMPLETE permanently and a new run is required.
 
-INTERRUPTED means an unfinished run was interrupted by a backend restart. It is settled and recoverable through the same retry mechanism within the two-attempt limit. FAILED is reserved for unrecoverable setup failures. A settled INCOMPLETE run is never reclassified as INTERRUPTED.
+INTERRUPTED means an unfinished run was interrupted by a backend restart. It is settled and recoverable through the same retry mechanism within the two-attempt limit. FAILED is reserved for unrecoverable setup failures before execution. A settled INCOMPLETE run is never reclassified as INTERRUPTED.
 
 If an advocate fails, judges must not start. If a judge fails, preserve all successful judge results.
 
@@ -631,7 +632,7 @@ The backend must expose documented API endpoints for:
 - Charge-sheet submission and starting a Tribunal run (a single endpoint; there is no separate submission endpoint).
 - Retrieving run status, the completed advocate arguments and the judicial verdicts (one run-status endpoint).
 - Retrieving historical runs.
-- Retrieving the audit trail with sanitized input snapshots.
+- Retrieving the audit trail with redacted input snapshots (never the rendered prompts or raw provider output).
 - Retrying or recovering an agent execution.
 
 The definitive routes, request and response schemas, error envelope and status codes are defined in specification/API_CONTRACT.md. That contract is authoritative for all API work.

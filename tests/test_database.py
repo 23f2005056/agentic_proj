@@ -319,9 +319,11 @@ def test_health_reports_database_truthfully(tmp_path):
 
 
 def test_health_does_not_leak_when_database_unreachable():
+    """The database is lost after startup; a failed startup is covered in test_startup.py."""
     url = "postgresql+psycopg://user:SECRETPW@127.0.0.1:1/db"
-    app = create_app(Settings(_env_file=None, database_url=url))
+    app = create_app(Settings(_env_file=None))
     with TestClient(app) as c:
+        app.state.engine = build_engine(url)
         r = c.get("/api/health")
     assert r.json() == {"status": "ok", "database": "unavailable"}
     assert "SECRETPW" not in r.text

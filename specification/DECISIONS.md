@@ -180,14 +180,15 @@ If a decision fails verification, document the issue and revise the decision bef
 - Normal workflow: CREATED → ADVOCATES_RUNNING → JUDGES_RUNNING → COMPLETED.
 - Advocate stage settles with an unsuccessful advocate → INCOMPLETE; no judges start.
 - Judge stage settles with an unsuccessful judge → INCOMPLETE; successful judge results remain available.
+- All four advocates complete but a judge input package cannot be built → INCOMPLETE; the advocates keep their results and the judges can be started by the user (`specification/API_CONTRACT.md` §8.2).
 - Unrecoverable setup failure before execution → FAILED.
 - Backend restart with an unfinished run → INTERRUPTED.
 - INCOMPLETE or INTERRUPTED runs are resumed only through an eligible retry, which changes the run status to ADVOCATES_RUNNING (advocate agent) or JUDGES_RUNNING (judge agent). The settlement rule and transition table are in `specification/API_CONTRACT.md` §8.
 - COMPLETED means all four advocates and all three judges completed successfully and passed validation.
-- FAILED is reserved for unrecoverable run setup failures.
+- FAILED is reserved for unrecoverable run setup failures before any agent attempt exists.
 - INTERRUPTED is reserved for unfinished proceedings interrupted by backend process termination or restart.
 
-`INCOMPLETE` is a settled run state: automatic execution has stopped because required agent output is unsuccessful. An INCOMPLETE run may still have an eligible manual retry; after two attempts for every unsuccessful agent it remains INCOMPLETE permanently and requires a new run. An INCOMPLETE run is never reclassified as INTERRUPTED.
+`INCOMPLETE` is a settled run state: automatic execution has stopped because required agent output is unsuccessful, or because the judge stage could not be set up. An INCOMPLETE run may still have an eligible manual retry; after two attempts for every unsuccessful agent it remains INCOMPLETE permanently and requires a new run. An INCOMPLETE run is never reclassified as INTERRUPTED.
 
 **Per-agent statuses:** keep the existing six tokens (PENDING, RUNNING, COMPLETED, FAILED, TIMED_OUT, INVALID_OUTPUT). Do not add INTERRUPTED to the agent status enum.
 
@@ -252,7 +253,7 @@ Full transition tables and the reconciliation mechanism are specified in `specif
 
 Snapshots are stored in PostgreSQL using JSONB or appropriate text fields. The table designs are defined in `specification/API_CONTRACT.md`.
 
-The snapshot is written when the attempt's PENDING record is created. The protected audit API exposes sanitized input snapshots and validated outputs, but never raw provider output or credentials.
+The snapshot is written when the attempt's PENDING record is created. The protected audit API exposes redacted input snapshots, built from an allow-list that omits the rendered system and user messages, and validated outputs. It never exposes those messages, raw provider output or credentials.
 
 **Never** store API keys, access codes or credentials in these snapshots.
 

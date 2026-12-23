@@ -1,9 +1,8 @@
 """Attempt records: creation, state transitions and their audit events.
 
 Every function works on a caller-supplied session and never commits, so callers
-decide the transaction. Run-level state, retry-endpoint rules that depend on the
-run or on other agents (API_CONTRACT.md §10) and RETRY_* / RUN_* events belong to
-the orchestration and endpoint milestones.
+decide the transaction. Run-level state, retry eligibility (API_CONTRACT.md §10)
+and run-scoped events belong to ``app.orchestration``.
 """
 
 from __future__ import annotations
@@ -19,8 +18,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agents.prompts import build_input_snapshot, compute_input_hash, sha256_text
-from app.agents.registry import get_advocate
-from app.db.models import AgentExecution, AuditEvent, CaseRun
+from app.agents.registry import AGENT_ROLE, get_advocate
+from app.db.models import ACTIVE_EXECUTION_STATUSES, AgentExecution, AuditEvent, CaseRun
 
 PROVIDER_NAME = "openrouter"
 RETRYABLE_STATUSES = ("FAILED", "TIMED_OUT", "INVALID_OUTPUT")
@@ -74,13 +73,14 @@ class AttemptResult:
     metadata: CallMetadata = CallMetadata()
 
 
-def _add_attempt(
+def add_attempt(
     session: Session, run_id: uuid.UUID, agent_id: str, number: int, snapshot: dict[str, Any]
 ) -> AgentExecution:
+    """Add a PENDING attempt for any agent from a complete input snapshot."""
     execution = AgentExecution(
         run_id=run_id,
         agent_id=agent_id,
-        agent_role=get_advocate(agent_id).role,
+        agent_role=AGENT_ROLE[agent_id],
         attempt_number=number,
         execution_status="PENDING",
         provider=snapshot["provider"],
@@ -101,7 +101,7 @@ def create_first_attempt(
 ) -> AgentExecution:
     """Create attempt 1 as PENDING with its complete input snapshot."""
     snapshot = build_input_snapshot(agent_id, provider=PROVIDER_NAME, model_id=model_id)
-    return _add_attempt(session, run_id, agent_id, 1, snapshot)
+    return add_attempt(session, run_id, agent_id, 1, snapshot)
 
 
 def create_retry_attempt(
@@ -116,7 +116,7 @@ def create_retry_attempt(
     snapshot = copy.deepcopy(previous.input_snapshot)
     snapshot["provider"] = PROVIDER_NAME
     snapshot["model_id"] = model_id
-    return _add_attempt(session, previous.run_id, previous.agent_id, 2, snapshot)
+    return add_attempt(session, previous.run_id, previous.agent_id, 2, snapshot)
 
 
 def _lock_attempt(session: Session, execution_id: uuid.UUID, required: str) -> AgentExecution:
@@ -133,7 +133,9 @@ def _lock_attempt(session: Session, execution_id: uuid.UUID, required: str) -> A
     return execution
 
 
-def _add_event(session: Session, execution: AgentExecution, event_type: str, **data: Any) -> None:
+def add_execution_event(
+    session: Session, execution: AgentExecution, event_type: str, **data: Any
+) -> None:
     session.add(
         AuditEvent(
             run_id=execution.run_id,
@@ -155,7 +157,7 @@ def start_attempt(session: Session, execution_id: uuid.UUID) -> AgentExecution:
     get_advocate(execution.agent_id)  # refuse judges before changing anything
     execution.execution_status = "RUNNING"
     execution.started_at = datetime.now(timezone.utc)
-    _add_event(session, execution, "EXECUTION_STARTED")
+    add_execution_event(session, execution, "EXECUTION_STARTED")
     return execution
 
 
@@ -173,14 +175,14 @@ def finish_attempt(
     execution.validated_output = result.validated_output
 
     if result.execution_status == "COMPLETED":
-        _add_event(session, execution, "VALIDATION_PASSED")
+        add_execution_event(session, execution, "VALIDATION_PASSED")
     elif result.execution_status == "INVALID_OUTPUT":
-        _add_event(
+        add_execution_event(
             session, execution, "VALIDATION_FAILED",
             error_code=result.error_code, issues=list(result.issues),
         )
     error = {} if result.error_code is None else {"error_code": result.error_code}
-    _add_event(
+    add_execution_event(
         session, execution, _TERMINAL_EVENTS[result.execution_status],
         **error,
         provider=execution.provider,
@@ -188,3 +190,26 @@ def finish_attempt(
         **result.metadata.as_event_data(),
     )
     return execution
+
+
+def fail_undispatched_attempt(session: Session, execution_id: uuid.UUID) -> AgentExecution:
+    """PENDING -> FAILED because the call could not be dispatched (§7.3, §7.7)."""
+    execution = _lock_attempt(session, execution_id, "PENDING")
+    execution.execution_status = "FAILED"
+    execution.error_code = "INTERNAL_ERROR"
+    execution.safe_error_message = "Execution could not be dispatched."
+    execution.completed_at = datetime.now(timezone.utc)
+    add_execution_event(session, execution, "EXECUTION_FAILED", error_code="INTERNAL_ERROR")
+    return execution
+
+
+def interrupt_attempt(session: Session, execution: AgentExecution) -> None:
+    """PENDING or RUNNING -> FAILED at startup (§11.1). The caller has locked the run."""
+    previous = execution.execution_status
+    if previous not in ACTIVE_EXECUTION_STATUSES:
+        raise AttemptStateError("The attempt is already terminal.")
+    execution.execution_status = "FAILED"
+    execution.error_code = "PROCESS_INTERRUPTED"
+    execution.safe_error_message = "Execution interrupted by backend restart."
+    execution.completed_at = datetime.now(timezone.utc)
+    add_execution_event(session, execution, "RECONCILIATION_APPLIED", previous_status=previous)

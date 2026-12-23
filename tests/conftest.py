@@ -47,3 +47,108 @@ def session(engine):
 
     with Session(engine, expire_on_commit=False) as s:
         yield s
+
+
+# ---- disposable local PostgreSQL (Docker) ----
+# Needs a running Docker daemon and an already pulled image; otherwise the tests
+# that use it are skipped. The container listens on 127.0.0.1 only, keeps its data
+# in memory, has a random password and is removed afterwards. DATABASE_URL and
+# hosted databases are never used.
+import json
+import secrets
+import subprocess
+import time
+
+from sqlalchemy import text
+
+POSTGRES_IMAGE = "postgres:17-alpine"
+
+
+def _docker(*args, timeout=30):
+    return subprocess.run(
+        ["docker", *args], capture_output=True, text=True, timeout=timeout
+    )
+
+
+@pytest.fixture(scope="session")
+def postgres_server():
+    """The admin URL of a migrated template database's server."""
+    try:
+        if _docker("image", "inspect", POSTGRES_IMAGE).returncode != 0:
+            pytest.skip(f"Docker is not running or {POSTGRES_IMAGE} is not pulled")
+    except (OSError, subprocess.TimeoutExpired):
+        pytest.skip("Docker is not available")
+
+    password = secrets.token_hex(16)
+    name = f"tribunal-test-{secrets.token_hex(4)}"
+    started = _docker(
+        "run", "--detach", "--rm", "--pull", "never",
+        "--name", name,
+        "--publish", "127.0.0.1::5432",
+        "--tmpfs", "/var/lib/postgresql/data",
+        "--env", f"POSTGRES_PASSWORD={password}",
+        POSTGRES_IMAGE, timeout=60,
+    )
+    assert started.returncode == 0, "the PostgreSQL test container did not start"
+    container = started.stdout.strip()
+    try:
+        port = _docker("port", container, "5432/tcp").stdout.strip().rsplit(":", 1)[1]
+        base = f"postgresql+psycopg://postgres:{password}@127.0.0.1:{port}"
+        deadline = time.monotonic() + 45
+        while True:
+            admin = build_engine(f"{base}/postgres")
+            try:
+                with admin.connect():
+                    break
+            except Exception:
+                assert time.monotonic() < deadline, "PostgreSQL did not become ready"
+                time.sleep(0.3)
+            finally:
+                admin.dispose()
+        _admin(base, "CREATE DATABASE template_tribunal")
+        template = build_engine(f"{base}/template_tribunal")
+        cfg = alembic_config()
+        with template.begin() as connection:
+            cfg.attributes["connection"] = connection
+            command.upgrade(cfg, "head")
+        template.dispose()
+        yield base
+    finally:
+        # Remove only what was started above, after checking that it is that
+        # container: local port, in-memory data and no volume.
+        found = json.loads(_docker("inspect", container).stdout)[0]
+        assert found["Name"] == f"/{name}"
+        _docker("rm", "--force", container)
+        assert [p["HostIp"] for p in found["HostConfig"]["PortBindings"]["5432/tcp"]] == [
+            "127.0.0.1"]
+        assert list(found["HostConfig"]["Tmpfs"]) == ["/var/lib/postgresql/data"]
+        assert not [m for m in found["Mounts"] if m["Type"] != "tmpfs"]
+
+
+def _admin(base, statement):
+    admin = build_engine(f"{base}/postgres")
+    with admin.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        connection.execute(text(statement))
+    admin.dispose()
+
+
+@pytest.fixture
+def pg_url(postgres_server):
+    """The URL of a fresh, migrated PostgreSQL database."""
+    name = f"t_{secrets.token_hex(6)}"
+    _admin(postgres_server, f"CREATE DATABASE {name} TEMPLATE template_tribunal")
+    yield f"{postgres_server}/{name}"
+    _admin(postgres_server, f"DROP DATABASE {name} WITH (FORCE)")
+
+
+@pytest.fixture
+def pg_engine(pg_url):
+    eng = build_engine(pg_url)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def any_engine(request):
+    """Run the test on both databases."""
+    return request.getfixturevalue("engine" if request.param == "sqlite" else "pg_engine")

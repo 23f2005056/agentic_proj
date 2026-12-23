@@ -1,4 +1,8 @@
-"""Advocate registry: stable identities and roles (API_CONTRACT.md §2.1)."""
+"""Agent registry: stable identities and roles (API_CONTRACT.md §2.1).
+
+Judges have an identity here because the API lists all seven agents. Their
+profiles, prompts, schemas and execution are not implemented yet.
+"""
 
 from __future__ import annotations
 
@@ -32,6 +36,25 @@ ADVOCATES = (
         "The soldier who demands justice",
     ),
 )
+
+
+@dataclass(frozen=True)
+class JudgeIdentity:
+    agent_id: str
+    name: str
+    framework: str
+    role: str = "judge"
+
+
+JUDGES = (
+    JudgeIdentity("JUD-01", "Judge A", "Duty and Right (Kant-inspired)"),
+    JudgeIdentity("JUD-02", "Judge B", "Harm and Liberty (Mill-inspired)"),
+    JudgeIdentity("JUD-03", "Judge C", "Power and Responsibility (Arendt-inspired)"),
+)
+ALL_AGENTS = ADVOCATES + JUDGES  # registry order
+ADVOCATE_IDS = tuple(a.agent_id for a in ADVOCATES)
+JUDGE_IDS = tuple(j.agent_id for j in JUDGES)
+AGENT_ROLE = MappingProxyType({a.agent_id: a.role for a in ALL_AGENTS})
 
 _BY_ID = MappingProxyType({a.agent_id: a for a in ADVOCATES})
 

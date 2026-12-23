@@ -77,18 +77,37 @@ Runs before the backend accepts requests. It handles runs in CREATED, ADVOCATES_
 ## 10. Workflow
 Plan, implement, verify, then stop for human review before the next major task.
 
-## Current verified project progress
-- Milestone 1 documentation committed and pushed as 4d6b96e.
-- Milestone 2 Task 1, FastAPI backend foundation, committed as bf2d18c.
-- CLAUDE.md first committed as 0785291.
-- Milestone 2 Task 2, PostgreSQL database foundation (SQLAlchemy models, Alembic migration), committed as c053e69.
-- Asynchronous OpenRouter provider adapter (backend/app/providers/, tests/test_openrouter_provider.py) committed and pushed as 59034cd. It uses httpx.AsyncClient with one total asyncio.timeout deadline, strict JSON Schema requests, no retries and no model fallback.
-- CLAUDE.md aligned with the specifications, committed as fc2f5c5.
-- Advocate-agent layer (backend/app/agents/, tests/test_agents_registry.py, tests/test_advocate_*.py) committed and pushed as 2c76e2c. It has the four advocate definitions and profiles, prompt construction, structural output validation, and single-attempt execution with persistence and audit events.
-- Prompt version 1.0.0 is frozen. Approved digest: sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7. Any wording change needs human review, a new PROMPT_VERSION and an appended digest in tests/test_advocate_prompts.py; never replace an existing digest.
-- Git state when last checked: HEAD 2c76e2c on main, equal to origin/main, with a clean working tree after the push.
-- Tests: 301 passed in the last full run with warnings treated as errors (173 existing, 128 new). Provider tests use mocks.
-- Not yet verified: no live OpenRouter request has been made, strict OpenRouter schema compatibility is unknown (ADR-007), and nothing has been run against a real PostgreSQL server.
-- Not yet implemented: judges, run orchestration, settlement, reconciliation, the Tribunal HTTP endpoints (only GET /api/health exists), React frontend.
-- Next: the live OpenRouter verification (ADR-007), which needs separate human authorisation.
-- The application has not been deployed.
+## Current project progress
+Latest committed checkpoint: a9fb3fc (HEAD and origin/main when last checked). Committed on main:
+- 4d6b96e: Milestone 1 documentation.
+- bf2d18c: FastAPI backend foundation.
+- 0785291, fc2f5c5: CLAUDE.md created, then aligned with the specifications.
+- c053e69: PostgreSQL database foundation (SQLAlchemy models, Alembic migration).
+- 59034cd: asynchronous OpenRouter provider adapter (backend/app/providers/). It uses httpx.AsyncClient with one total asyncio.timeout deadline, strict JSON Schema requests, no retries and no model fallback.
+- 2c76e2c: advocate-agent layer (backend/app/agents/): definitions and profiles, prompt construction, structural output validation, single-attempt execution with persistence and audit events.
+- a9fb3fc: advocate milestone progress documented.
+
+Prompt version 1.0.0 is frozen. Approved digest: sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7. Any wording change needs human review, a new PROMPT_VERSION and an appended digest in tests/test_advocate_prompts.py; never replace an existing digest.
+
+**Current milestone: orchestration and run lifecycle. Implemented locally, uncommitted and under human review.** It covers backend/app/orchestration/, backend/app/api/, startup reconciliation in backend/app/main.py, judge identities in the registry, and the approved specification amendments below. Human-approved decisions:
+- One process-wide semaphore of four provider executions.
+- An unset access code means 401 for every protected request.
+- Missing and null notes are equal for idempotency; "" is distinct.
+- With DATABASE_URL set, a failed reconciliation sweep stops startup; without it, the sweep is skipped.
+- Dispatch failure is PENDING to FAILED / INTERNAL_ERROR.
+- SETUP_FAILED is a run-level reason in RUN_STATUS_CHANGED only, never an execution error code.
+- Audit API: an allow-listed projection of `input_snapshot`. `system_message`, `user_message` and `raw_output` are never returned; they stay in the database (API_CONTRACT sections 7.6 and 15.4).
+- Judge-stage setup failure: savepoint rollback, advocates stay COMPLETED, run INCOMPLETE with SETUP_FAILED (API_CONTRACT section 8.2). Only `JudgeSetupError` counts as a setup failure; every other exception, including any database error, propagates and follows API_CONTRACT section 8.3. A real JudgeStage must raise `JudgeSetupError` when a judge package cannot be built.
+
+Tests:
+- Full suite: 651 passed, none skipped, warnings treated as errors. Provider tests use mocks.
+- PostgreSQL: 107 of those tests ran against local PostgreSQL 17.12 (disposable Docker container). They skip when Docker is unavailable.
+- Historical (superseded): earlier full runs in this milestone passed 615 and then 640 tests.
+
+Not verified: Supabase or production database connectivity; live OpenRouter requests and strict-schema compatibility (ADR-007, needs separate human authorisation); deployment.
+
+Not implemented: judge prompts, schemas, validation and execution (`JudgeStage` in backend/app/orchestration/judge_stage.py has only a test fake); React frontend.
+
+Intentionally not registered: the POST run and retry routes. Their handlers are tested, but `create_app` registers them only when given a judge stage, and the deployed `app` passes none. Do not register them until real judges exist.
+
+Next: human review of this milestone, then the judges.

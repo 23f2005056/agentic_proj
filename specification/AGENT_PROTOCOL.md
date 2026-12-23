@@ -417,11 +417,12 @@ Every agent receives one initial execution and a maximum of one retry per run:
 - Automatic execution never retries. When the advocate stage settles (no advocate attempt is PENDING or RUNNING) and any advocate has no COMPLETED attempt, the run becomes INCOMPLETE and no judge starts. This happens after an advocate's first unsuccessful attempt, whether or not a retry remains.
 - Judges must never proceed with fewer than four validated advocate arguments. Advocate failure always blocks judicial execution until all four arguments are valid.
 - All successful advocate results are preserved, and every attempt record is preserved.
-- INCOMPLETE is a settled run state: automatic execution has stopped because required agent output is unsuccessful. An eligible manual retry may still exist; an accepted retry changes the run back to ADVOCATES_RUNNING. An advocate that has used two attempts without success cannot be retried: no additional attempt is permitted within that run, the run stays INCOMPLETE permanently, and a new run is required.
+- INCOMPLETE is a settled run state: automatic execution has stopped because required agent output is unsuccessful, or because the judge stage could not be set up (§12.4). An eligible manual retry may still exist; an accepted retry changes the run back to ADVOCATES_RUNNING. An advocate that has used two attempts without success cannot be retried: no additional attempt is permitted within that run, the run stays INCOMPLETE permanently, and a new run is required.
 
 ## 12.4 Judge failure
 
 - When the judge stage settles and any judge has no COMPLETED attempt, the run becomes INCOMPLETE. The other judges are not affected by one judge's failure.
+- If all four advocates are COMPLETED but a judge input package cannot be built, no judge attempt is kept, every advocate result is preserved and the run becomes INCOMPLETE. The user can then start each judge as attempt 1 (API_CONTRACT.md §8.2). A completed advocate is never marked as failed for this reason.
 - The successful judges' results remain available and are never overwritten.
 - The failed judge's verdict is never invented or substituted.
 - An accepted judge retry changes the run back to JUDGES_RUNNING. After two attempts a judge cannot be retried, the run stays INCOMPLETE permanently and a new run is required.
@@ -553,6 +554,7 @@ The following tests are mandatory.
 - Dispatch failure before any execution record exists: when background orchestration cannot start, the committed run becomes FAILED with a safe audit event, is never left CREATED, and its quota slot stays consumed.
 - Dispatch failure of one initial advocate call: with the four PENDING advocate records committed, the failed attempt becomes FAILED (INTERNAL_ERROR) with `completed_at`; the other advocate calls continue; the settlement rule is applied only when all advocate attempts are terminal; any unsuccessful advocate makes the run INCOMPLETE and no judge starts; all attempt and audit records are preserved.
 - Dispatch failure for a retry/start: the committed PENDING attempt becomes FAILED (INTERNAL_ERROR) with `completed_at`, the run settlement rule is applied in the same transaction, the attempt record is preserved and no PENDING attempt remains.
+- Judge-stage setup failure while creating any of the three judge attempts: all advocates stay COMPLETED, no judge attempt remains and the run becomes INCOMPLETE with reason SETUP_FAILED.
 - Timeout: an attempt exceeding `TRIBUNAL_AGENT_TIMEOUT_SECONDS` (default 120) ends as TIMED_OUT.
 
 ## Interruption tests

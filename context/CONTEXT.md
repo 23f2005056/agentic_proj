@@ -2,8 +2,8 @@
 
 **Repository:** `agentic_proj`
 **Case ID:** TRB-JS-001
-**Project status:** Documentation baseline (Milestone 1) revised after the final documentation review; pending human owner review; implementation in progress (backend foundation and advocate-agent layer; see section 14)
-**Last updated:** 23 December 2026 (progress: advocate-agent layer)
+**Project status:** Documentation baseline (Milestone 1) revised after the final documentation review; pending human owner review; implementation in progress (backend foundation, advocate-agent layer and run orchestration; see section 14)
+**Last updated:** 23 December 2026 (progress: run orchestration)
 
 ---
 
@@ -242,27 +242,35 @@ Completed:
 - Interface specification (`specification/UI_SPEC.md`).
 - Technical architecture (`specification/ARCHITECTURE.md`).
 - Architecture decisions recorded (`specification/DECISIONS.md`, ADR-001 to ADR-012).
-- Initial documentation commits.
 - API contract defined (`specification/API_CONTRACT.md`).
-- Milestone 1 documentation reconciliation: escaped-Markdown defects repaired, judge evidence-rule inputs added, stage mapping defined, canonical state tokens aligned, run-level state model, retry policy, interruption handling, access-code protection and daily run limit recorded across all documents.
-- Final Milestone 1 documentation review (20 December 2026, committed in 4d6b96e): run-state and retry rules unified across all seven documents (INCOMPLETE as a settled state with settlement rule, two-attempt limit, recovery of CREATED runs with no execution record through the retry endpoint), canonical charge-sheet integrity, idempotency and atomic daily quota transaction, audit snapshot and database contract completed, duplicate and contradictory passages removed.
-- Milestone 1 final patch (committed in 4d6b96e): background-dispatch failure handling, canonical decision wording, notes privacy warning, timeout configuration and manual semantic review checklist.
+- Milestone 1 documentation reconciled and reviewed (committed in 4d6b96e): run states, settlement and retry rules, interruption recovery, dispatch-failure handling, canonical charge-sheet integrity, idempotency, daily quota, audit snapshot, database contract, access-code protection, notes warning and timeout configuration aligned across all seven documents.
 - FastAPI backend foundation (committed in bf2d18c).
 - PostgreSQL database foundation: SQLAlchemy models and the initial Alembic migration (committed in c053e69).
 - Asynchronous OpenRouter provider adapter (committed and pushed in 59034cd).
 - Advocate-agent layer (committed and pushed in 2c76e2c): four advocate definitions and profiles, prompt construction, structural output validation, and single-attempt execution with persistence and audit events.
 - Prompt version 1.0.0 approved and frozen, digest `sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7`.
-- Automated tests: 301 passed with warnings treated as errors (173 existing, 128 new). Provider tests use mocks.
 
-Not yet verified:
-- No live OpenRouter request has been made; strict provider-schema compatibility is unknown (ADR-007).
-- Behaviour on a real PostgreSQL server.
+Latest committed checkpoint: a9fb3fc.
+
+Orchestration milestone, implemented locally, uncommitted and under human review:
+- Run orchestration and lifecycle: run creation, idempotency, daily quota, bounded advocate dispatch, settlement, user-initiated retries, startup reconciliation, read-only endpoints and error envelopes.
+- Approved specification amendments: the audit API returns a redacted projection of the input snapshot (never the rendered prompts or raw output), and a judge-stage setup failure keeps every advocate result and makes the run INCOMPLETE with reason SETUP_FAILED.
+- The run creation and retry POST routes are written and tested but intentionally not registered in the deployed app until real judges exist.
+
+Tests:
+- Full suite: 651 passed, none skipped, warnings treated as errors. Provider tests use mocks.
+- PostgreSQL: 107 of those tests ran against local PostgreSQL 17.12 (disposable container).
+
+Not verified:
+- Supabase or production database connectivity.
+- Live OpenRouter requests and strict provider-schema compatibility (ADR-007).
+- Deployment.
 
 Pending:
 - Human owner review and approval of the revised Milestone 1 documents.
 - OpenCode configuration.
-- Remaining application implementation: judges, run orchestration, settlement, reconciliation, Tribunal HTTP endpoints and frontend.
-- Testing of the remaining components and integration testing.
-- Deployment and final verification.
+- Judge prompts, schemas, validation and execution (not implemented; only the interface and a test fake exist).
+- React frontend.
+- Integration testing of the complete application, deployment and final verification.
 
 **Important:** This file is a maintained project context document. Update it whenever an important project decision, architectural change or development milestone occurs.

@@ -181,7 +181,7 @@ If an agent fails, show:
 
 A retry must create a new identifiable execution record. The original failed execution must remain in the audit trail.
 
-Retry and start controls are shown only for agents the backend reports as `retry_eligible` (derived from the API contract rules; the interface does not re-implement them). An agent that was never started because of an interruption is shown as PENDING with no attempt and offers a start control. Agents that have used two attempts show that no further attempt is permitted.
+Retry and start controls are shown only for agents the backend reports as `retry_eligible` (derived from the API contract rules; the interface does not re-implement them). An agent that was never started because of an interruption or because the judge stage could not be set up is shown as PENDING with no attempt and offers a start control. Agents that have used two attempts show that no further attempt is permitted.
 
 Do not display fabricated outputs or example verdicts as real execution results.
 
@@ -195,7 +195,7 @@ The overall Tribunal run has its own status, distinct from per-agent states:
 | ADVOCATES_RUNNING | Advocate executions are in progress. |
 | JUDGES_RUNNING | Judge executions are in progress; all four advocate arguments are valid. |
 | COMPLETED | All four advocates and all three judges completed successfully and passed validation. |
-| INCOMPLETE | Settled run state: automatic execution has stopped because required agent output is unsuccessful. An eligible manual retry may still exist; an accepted retry returns the run to a running state. After two attempts for an agent it remains INCOMPLETE and a new run is required. |
+| INCOMPLETE | Settled run state: automatic execution has stopped because required agent output is unsuccessful, or because the judge stage could not be set up. An eligible manual retry may still exist; an accepted retry returns the run to a running state. After two attempts for an agent it remains INCOMPLETE and a new run is required. |
 | FAILED | Unrecoverable setup failure before execution; no agent results exist. |
 | INTERRUPTED | The backend restarted while the run was unfinished. Completed outputs are preserved; recovery is possible through retry or start of the missing agents within the two-attempt limit. |
 
@@ -278,7 +278,7 @@ Where available, each record should include:
 - Start and completion timestamps.
 - Execution status.
 - Model/provider information.
-- Input or input-reference information (the sanitized input snapshot: rendered system and user messages, evidence rules, profile, prompt version and output schema).
+- Input or input-reference information (the redacted input snapshot: canonical charge sheet, evidence rules, profile reference, prompt version, output schema and, for judges, references to the advocate executions; the rendered system and user messages are never returned by the API and must not be shown).
 - Output or output-reference information.
 - Validation result.
 - Error details, if applicable (safe error code and message only).
@@ -287,7 +287,7 @@ The audit interface should distinguish between advocate executions, validation e
 
 It should preserve the relationship between the case specification, context, agent instructions, execution records and verification results.
 
-Sensitive API keys, access codes and credentials must never be displayed.
+Rendered prompts, raw provider output, API keys, access codes and credentials must never be displayed.
 
 ## 11. Failure and Recovery Paths
 
@@ -323,6 +323,7 @@ The interface must account for the following situations:
 - Clearly identify which agents have not completed.
 - Do not present incomplete proceedings as a complete Tribunal judgment.
 - Show the run as INCOMPLETE (a settled run that cannot proceed automatically because required agent output is unsuccessful) and offer retry where the backend reports it as eligible. After two attempts for an agent, the run stays INCOMPLETE and requires a new run.
+- If all four advocates completed but no judge has an attempt, explain that the judicial stage could not be started, keep showing the four arguments, and offer start for the judges the backend reports as eligible. Do not show any advocate as failed.
 
 **F. Access denied**
 

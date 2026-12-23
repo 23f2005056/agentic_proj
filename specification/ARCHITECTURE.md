@@ -234,16 +234,17 @@ CREATED → ADVOCATES_RUNNING → JUDGES_RUNNING → COMPLETED
 
 CREATED → FAILED                    (unrecoverable setup failure before execution)
 ADVOCATES_RUNNING → INCOMPLETE      (advocate stage settled with an unsuccessful advocate; judges never start)
+ADVOCATES_RUNNING → INCOMPLETE      (all four advocates completed, but a judge input package could not be built)
 JUDGES_RUNNING → INCOMPLETE         (judge stage settled with an unsuccessful judge; successful results remain available)
 ADVOCATES_RUNNING / JUDGES_RUNNING / CREATED → INTERRUPTED   (startup reconciliation)
 INCOMPLETE / INTERRUPTED → ADVOCATES_RUNNING or JUDGES_RUNNING   (accepted retry or start)
 ```
 
-`INCOMPLETE` is a settled run state: automatic execution has stopped because required agent output is unsuccessful. An eligible manual retry may still exist; an accepted retry changes the run back to the appropriate running state (the stage of the requested agent). After two attempts for an agent no additional attempt is permitted within that run.
+`INCOMPLETE` is a settled run state: automatic execution has stopped because required agent output is unsuccessful, or because the judge stage could not be set up. An eligible manual retry may still exist; an accepted retry changes the run back to the appropriate running state (the stage of the requested agent). After two attempts for an agent no additional attempt is permitted within that run.
 
 COMPLETED means all four advocates and all three judges completed successfully and passed validation. COMPLETED and FAILED are final. INCOMPLETE and INTERRUPTED are settled and are resumed only through the retry endpoint while an agent remains eligible.
 
-Settlement: the orchestrator evaluates a run in a transaction that also writes the attempt's terminal status, holding a row lock on the run. When no attempt of the run is PENDING or RUNNING it moves the run to JUDGES_RUNNING (creating the three judge attempts), COMPLETED or INCOMPLETE as appropriate, so a run never stays in a running state with every attempt terminal. Provider timeouts bound every attempt, and an unexpected orchestration exception ends the attempt as FAILED (INTERNAL_ERROR) and still triggers settlement.
+Settlement: the orchestrator evaluates a run in a transaction that also writes the attempt's terminal status, holding a row lock on the run. When no attempt of the run is PENDING or RUNNING it moves the run to JUDGES_RUNNING (creating the three judge attempts), COMPLETED or INCOMPLETE as appropriate, so a run never stays in a running state with every attempt terminal. Provider timeouts bound every attempt, and an unexpected orchestration exception ends the attempt as FAILED (INTERNAL_ERROR) and still triggers settlement. If a judge input package cannot be built, the creation of the judge attempts alone is rolled back to a savepoint, the advocate's result is committed unchanged and the run becomes INCOMPLETE with reason SETUP_FAILED (API_CONTRACT.md §8.2).
 
 Background dispatch happens after the database transaction that created the run or the retry attempt has committed. If orchestration cannot start before any agent record exists, the committed run is set to FAILED. If the four initial advocate PENDING records exist and dispatch of one call fails, only that attempt is set to FAILED (INTERNAL_ERROR, `completed_at`); the other advocate calls continue and the settlement rule applies only once all advocate attempts are terminal, so any unsuccessful advocate leaves the run INCOMPLETE with the judges not started. A committed retry/start attempt whose dispatch fails is set to FAILED (INTERNAL_ERROR) and settlement applies in the same transaction. Attempt and audit records are preserved. If the process ends before that handling completes, the startup sweep applies. No run stays CREATED and no attempt stays PENDING indefinitely (API_CONTRACT.md §7.3, §7.7, §8.3).
 
@@ -318,6 +319,7 @@ Test:
 - Canonical charge-sheet integrity (HTTP 422) and idempotency (same key/body, same key/different body).
 - Daily run limit enforcement, including concurrent creation requests against PostgreSQL.
 - Background-dispatch failure: no agent record yet (run FAILED); one initial advocate call (that attempt FAILED with INTERNAL_ERROR, other advocates continue, run INCOMPLETE only after all advocate attempts are terminal); retry/start (attempt FAILED with INTERNAL_ERROR, run settled).
+- Judge-stage setup failure: all advocates stay COMPLETED, no judge attempt remains, run INCOMPLETE with reason SETUP_FAILED, verified against PostgreSQL.
 - Notes are stored for audit and never appear in any agent input.
 
 ### Critical isolation tests

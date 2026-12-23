@@ -448,7 +448,7 @@ Contract rules:
 
 ### 7.6 GET /api/runs/{run_id}/audit
 
-**Purpose:** Retrieve the chronological audit trail of a run and the sanitized input snapshot of every execution (UI_SPEC.md §10).
+**Purpose:** Retrieve the chronological audit trail of a run and a redacted projection of the input snapshot of every execution (UI_SPEC.md §10).
 
 - **Authentication:** Access code required.
 - **Query parameters:** `limit` (default 100, max 500) and `offset` (default 0), applied to `events` only. `executions` always lists every attempt of the run (at most 14).
@@ -501,8 +501,6 @@ Contract rules:
         "evidence_rules": "...",
         "agent_profile_ref": "JUD-02",
         "prompt_version": "1.0.0",
-        "system_message": "...",
-        "user_message": "...",
         "output_schema": { "...": "..." },
         "provider": "openrouter",
         "model_id": "qwen/qwen4-35b-a3b",
@@ -517,14 +515,14 @@ Contract rules:
 ```
 
 - Events are ordered by `id` ascending. `execution_id` is null for run-level events.
-- `executions` is ordered by registry order then `attempt_number`, so original attempts and retries are distinguishable. Each entry exposes the **sanitized** `input_snapshot` (§15.4) and the `validated_output`, giving a reader the exact rendered system message, user message, canonical charge sheet, evidence rules, agent profile reference, prompt version and output schema that the agent received.
-- **Never exposed through any API endpoint:** `agent_executions.raw_output`, the access code, API keys, `DATABASE_URL`, provider request headers or any other credential. Raw provider responses stay in the database for offline audit reconstruction only. `event_data` and `input_snapshot` are built from allow-listed fields and must never contain secrets (§12.3, §15.4).
+- `executions` is ordered by registry order then `attempt_number`, so original attempts and retries are distinguishable. Each entry exposes the `validated_output` and a **redacted projection** of the stored `input_snapshot` (§15.4): the canonical charge sheet, evidence rules, agent profile reference, prompt version, output schema, provider, model id and, for judges, `advocate_inputs`. The projection omits `system_message` and `user_message`; `input_hash` still identifies the exact stored input.
+- **Never exposed through any API endpoint:** `agent_executions.raw_output`, the rendered `system_message` and `user_message` of any `input_snapshot`, the access code, API keys, `DATABASE_URL`, provider request headers or any other credential. Raw provider responses and the rendered messages stay in the database for offline audit reconstruction only. `event_data` and `input_snapshot` are built from allow-listed fields and must never contain secrets (§12.3, §15.4).
 - **Status codes:** 200; 401; 404; 422 for invalid query parameters.
 - **Behaviour:** Read-only. Audit events themselves are written by the orchestration layer (§12.3).
 
 ### 7.7 POST /api/runs/{run_id}/retry/{agent_id}
 
-**Purpose:** Retry an eligible unsuccessful execution, or start an agent that never started because of a backend interruption, within the same run (ADR-008, ADR-009). This is the **only** recovery mechanism for INCOMPLETE and INTERRUPTED runs; the backend never replays a provider call by itself.
+**Purpose:** Retry an eligible unsuccessful execution, or start an agent that never started because of a backend interruption or a judge-stage setup failure (§8.2), within the same run (ADR-008, ADR-009). This is the **only** recovery mechanism for INCOMPLETE and INTERRUPTED runs; the backend never replays a provider call by itself.
 
 - **Authentication:** Access code required.
 - **Request body:** Optional; may be empty or `{}`. Any other body is rejected with 422.
@@ -591,6 +589,7 @@ INCOMPLETE / INTERRUPTED ──► JUDGES_RUNNING          (eligible judge retry
 | CREATED | FAILED | Unrecoverable setup failure before any agent attempt |
 | ADVOCATES_RUNNING | JUDGES_RUNNING | Advocate stage settled and all four advocates have a COMPLETED, validated attempt (the three PENDING judge attempts are created in the same transaction) |
 | ADVOCATES_RUNNING | INCOMPLETE | Advocate stage settled and at least one advocate is unsuccessful or never started; judges never start |
+| ADVOCATES_RUNNING | INCOMPLETE | Advocate stage settled with four COMPLETED advocates, but a judge input package could not be built (judge-stage setup failure, §8.2) |
 | JUDGES_RUNNING | COMPLETED | Judge stage settled and all three judges have a COMPLETED, validated attempt |
 | JUDGES_RUNNING | INCOMPLETE | Judge stage settled and at least one judge is unsuccessful or never started; successful judge results remain available |
 | CREATED / ADVOCATES_RUNNING / JUDGES_RUNNING | INTERRUPTED | Backend restart with an unfinished run (§11) |
@@ -610,15 +609,24 @@ A run in `ADVOCATES_RUNNING` or `JUDGES_RUNNING` is evaluated each time an attem
 | JUDGES_RUNNING | All three judges have a COMPLETED attempt | Set `COMPLETED` and `completed_at` |
 | JUDGES_RUNNING | Any judge's latest attempt is unsuccessful, or a judge has no attempt | Set `INCOMPLETE`; other judges' results are kept |
 
+**Judge-stage setup failure.** If all four advocates are COMPLETED but the three judge attempts cannot be created because a judge input package cannot be built:
+
+- All judge-attempt creation is rolled back to a savepoint, so either three judge attempts exist or none.
+- The same transaction still commits the advocate's terminal status, output and audit events unchanged. A completed advocate is never reclassified because the judge stage could not be set up.
+- The run becomes `INCOMPLETE`, and `RUN_STATUS_CHANGED` carries `{ "from": "ADVOCATES_RUNNING", "to": "INCOMPLETE", "reason": "SETUP_FAILED" }`. `SETUP_FAILED` is a run-level reason only, not an execution error code.
+- Each judge has no attempt record, so the user can start it under the existing §10 rules (`START`, attempt 1, which does not use a retry). Nothing is retried automatically.
+
+This rule covers only one defined failure: a judge input package that cannot be built (for example, a judge profile cannot be loaded). Any other exception is not a setup failure and follows the general rule in §8.3. That includes every database error: the run is locked and has no judge attempt, so a rejected record or a lost connection is never an expected result of creating the judge attempts.
+
 While some attempts are still running, successful outputs are persisted as they arrive and the run stays in its running state (a failed advocate does not cancel the other advocates; a failed judge does not affect the other judges).
 
 ### 8.3 State semantics
 
-- `INCOMPLETE`: automatic execution has stopped because required agent output is unsuccessful. An eligible manual retry may still exist; an accepted retry changes the run back to the appropriate running state. An unsuccessful attempt makes the run INCOMPLETE as soon as the stage settles, even if that agent still has a retry left. Once an unsuccessful agent has used its two attempts no further attempt is permitted in this run; if no agent is eligible the run stays INCOMPLETE permanently. Successful results of other agents remain visible and are never presented as a complete Tribunal.
+- `INCOMPLETE`: automatic execution has stopped because required agent output is unsuccessful, or because the judge stage could not be set up (§8.2). An eligible manual retry may still exist; an accepted retry changes the run back to the appropriate running state. An unsuccessful attempt makes the run INCOMPLETE as soon as the stage settles, even if that agent still has a retry left. Once an unsuccessful agent has used its two attempts no further attempt is permitted in this run; if no agent is eligible the run stays INCOMPLETE permanently. Successful results of other agents remain visible and are never presented as a complete Tribunal.
 - `COMPLETED`: all four advocates and all three judges completed successfully and passed validation. A run is never COMPLETED while any required agent is unresolved.
 - `FAILED`: unrecoverable setup failure only (no agent result exists).
 - `INTERRUPTED`: an unfinished run (CREATED, ADVOCATES_RUNNING or JUDGES_RUNNING) found at backend startup. Completed outputs and all original attempt records are preserved.
-- Bounded duration: every provider call has a timeout (below) that ends the attempt as `TIMED_OUT`, and any unexpected orchestration exception, including a dispatch failure, ends the attempt as `FAILED` with `error_code = INTERNAL_ERROR` and still runs the settlement rule. Combined with startup reconciliation (§11), no run can remain in a running state and no attempt can remain PENDING indefinitely.
+- Bounded duration: every provider call has a timeout (below) that ends the attempt as `TIMED_OUT`, and any unexpected orchestration exception, including a dispatch failure, ends the attempt as `FAILED` with `error_code = INTERNAL_ERROR` and still runs the settlement rule. A judge-stage setup failure as defined in §8.2 is the exception: it ends no attempt and changes only the run. Combined with startup reconciliation (§11), no run can remain in a running state and no attempt can remain PENDING indefinitely.
 
 ### 8.4 Agent timeout configuration
 
@@ -882,7 +890,7 @@ Rules:
 - A judge snapshot never contains another judge's output, execution id or verdict.
 - `notes` is not part of the snapshot (§7.3); it exists only in `case_runs.charge_sheet_snapshot`.
 - API keys, the access code, `DATABASE_URL` and any credential must never appear in snapshots, raw outputs, error messages or event data. The snapshot is composed only of the fields above; the provider request headers are never captured.
-- The audit API exposes `input_snapshot` and `validated_output` as stored (they are already sanitised by construction) and never `raw_output`.
+- The audit API returns `validated_output` as stored and a redacted projection of `input_snapshot`, built from an allow-list: every field above except `system_message` and `user_message`. A field not on the allow-list is not returned. The API never returns `raw_output`. Redaction applies to the response only: the stored snapshot always keeps both exact messages.
 
 ### 15.5 Relationships and retention
 
