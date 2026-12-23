@@ -250,7 +250,7 @@ Completed:
 - FastAPI backend foundation (committed in bf2d18c).
 - PostgreSQL database foundation: SQLAlchemy models and the initial Alembic migration (committed in c053e69).
 - Asynchronous OpenRouter provider adapter (committed and pushed in 59034cd).
-- Advocate-agent layer (implemented locally, not yet committed): four advocate definitions and profiles, prompt construction, structural output validation, and single-attempt execution with persistence and audit events.
+- Advocate-agent layer (committed and pushed in 2c76e2c): four advocate definitions and profiles, prompt construction, structural output validation, and single-attempt execution with persistence and audit events.
 - Prompt version 1.0.0 approved and frozen, digest `sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7`.
 - Automated tests: 301 passed with warnings treated as errors (173 existing, 128 new). Provider tests use mocks.
 
