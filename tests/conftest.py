@@ -1,10 +1,21 @@
+import os
+
 import pytest
+
+from app.config import Settings
 
 _VARS = [
     "ENVIRONMENT", "LOG_LEVEL", "OPENROUTER_API_KEY", "TRIBUNAL_MODEL_ID", "DATABASE_URL",
     "TRIBUNAL_ACCESS_CODE", "TRIBUNAL_DAILY_RUN_LIMIT", "TRIBUNAL_AGENT_TIMEOUT_SECONDS",
     "CORS_ORIGINS",
 ]
+
+# Importing app.main builds the deployed app, which reads the settings while tests
+# are still being collected. So the developer's .env file and environment are shut
+# out here, before any test module is imported. The application is not changed.
+Settings.model_config["env_file"] = None
+for _name in _VARS:
+    os.environ.pop(_name, None)
 
 
 @pytest.fixture(autouse=True)

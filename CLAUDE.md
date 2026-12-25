@@ -78,7 +78,7 @@ Runs before the backend accepts requests. It handles runs in CREATED, ADVOCATES_
 Plan, implement, verify, then stop for human review before the next major task.
 
 ## Current project progress
-Latest committed checkpoint: e9c040c (HEAD and origin/main when last checked). Committed on main:
+Latest committed checkpoint: 828dc28 (HEAD and origin/main when last checked). Committed on main:
 - 4d6b96e: Milestone 1 documentation.
 - bf2d18c: FastAPI backend foundation.
 - 0785291, fc2f5c5: CLAUDE.md created, then aligned with the specifications.
@@ -88,14 +88,21 @@ Latest committed checkpoint: e9c040c (HEAD and origin/main when last checked). C
 - a9fb3fc: advocate milestone progress documented.
 - 2dd6980: orchestration and run lifecycle (backend/app/orchestration/, backend/app/api/, startup reconciliation, judge identities, approved specification amendments).
 - e9c040c: test file cleanup.
+- ab6fb84: the three judge agents (profiles, prompts, output schema, shared executor, `TribunalJudgeStage`).
+- 388ff81: Stage A live verification script (backend/scripts/verify_live_judges.py), and `allow_fallbacks: false` in the provider adapter.
+- 828dc28: Stage A report (docs/verification/STAGE_A_LIVE_JUDGE_VERIFICATION.md).
 
 Both prompt sets are frozen at version 1.0.0. Any wording change needs human review, a new version and an appended digest; never replace an existing digest.
 - Advocates: PROMPT_VERSION, tests/test_advocate_prompts.py, sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7
 - Judges: JUDGE_PROMPT_VERSION, tests/test_judge_prompts.py, sha256:46a2f52d808b01e733b16990cbf5e6060d1c61e4dc48f76aebbca1b99d0ff884
 
-**Current milestone: judge agents. Steps 1 and 2 are human-approved, implemented locally and uncommitted; the final cleanup is under human review.**
-- Step 1: judge profiles, prompts and output schema (backend/app/agents/judge_profiles.py, judge_prompts.py, judge_schemas.py).
-- Step 2: `execute_attempt` in backend/app/agents/executor.py is shared by both roles, and `TribunalJudgeStage` (backend/app/orchestration/tribunal_judges.py) is the real `JudgeStage`. The three user messages are byte-identical; a judge's input is built only from the four advocate arguments; a retry copies the stored snapshot.
+**Current milestone: live provider verification (ADR-007).**
+- Stage A passed on 25 December 2026: three real judge calls, using hand-written sample arguments. It does not show that live advocates or a full seven-agent run work.
+- Stage B is a full seven-agent live run. The script (backend/scripts/verify_live_tribunal.py) and its mocked tests are written, uncommitted and under human review. **Stage B has not been run live and needs separate human authorisation.** The script runs in dry-run mode by default and needs Docker.
+
+Judge agents (complete):
+- Judge profiles, prompts and output schema: backend/app/agents/judge_profiles.py, judge_prompts.py, judge_schemas.py.
+- `execute_attempt` in backend/app/agents/executor.py is shared by both roles, and `TribunalJudgeStage` (backend/app/orchestration/tribunal_judges.py) is the real `JudgeStage`. The three user messages are byte-identical; a judge's input is built only from the four advocate arguments; a retry copies the stored snapshot.
 - In judge input, `<` and `>` in the data blocks are JSON-escaped, so advocate text cannot close its block. The decoded text is exact.
 - A stored advocate argument that fails validation, or a missing judge profile, is a `JudgeSetupError`.
 
@@ -110,18 +117,20 @@ Human-approved orchestration decisions:
 - Judge-stage setup failure: savepoint rollback, advocates stay COMPLETED, run INCOMPLETE with SETUP_FAILED (API_CONTRACT section 8.2). Only `JudgeSetupError` counts as a setup failure; every other exception, including any database error, propagates and follows API_CONTRACT section 8.3. Its log line names the run, the judge and a fixed category, never argument text.
 
 Tests:
-- Full suite: 845 passed, none skipped, warnings treated as errors. Provider tests use mocks.
-- PostgreSQL: 145 of those tests ran against local PostgreSQL 17.12 (disposable Docker container). They skip when `docker` is unavailable or not on PATH, and the run still succeeds, so always check for zero skipped.
+- Full suite: 1013 passed, none skipped, warnings treated as errors. Provider tests use mocks.
+- tests/conftest.py shuts out the developer's `.env` file and environment before any test module is imported. Keep it that way; the application itself still reads `.env`.
+- Stage B: 94 of those tests are specific to the Stage B script.
+- PostgreSQL: 183 of those tests ran against local PostgreSQL 17.12 (disposable Docker container). They skip when `docker` is unavailable or not on PATH, and the run still succeeds, so always check for zero skipped.
 - The run row lock must be taken before an attempt's result is written; taking it later deadlocks. The `finishing_together` tests fail if the locks are removed.
 
 Known limitations:
 - Repeated manual START (J6): if a stored advocate argument is permanently unusable, every START of a judge fails with HTTP 500. No attempt is created, so the two-attempt limit never applies and the request can be repeated indefinitely. State is unchanged and the advocates' results are kept; only a new run helps. No policy has been decided.
 - An unexpected error while judge attempts are created ends the last advocate as INTERNAL_ERROR and its result is lost (API_CONTRACT section 8.3).
 
-No live OpenRouter call and no deployment has been made. Not verified: Supabase or production database connectivity; live OpenRouter requests and strict-schema compatibility (ADR-007, needs separate human authorisation); deployment.
+The only live OpenRouter calls made are the three of Stage A. No deployment has been made. Not verified: live advocate calls and their output schema; a full live run (Stage B); Supabase or production database connectivity; deployment.
 
 Not implemented: React frontend.
 
-Intentionally not registered: the POST run and retry routes. Their handlers are tested, but `create_app` registers them only when given a judge stage, and the deployed `app` passes none. Do not register them until a live provider check has passed and the human has approved it (both need separate authorisation).
+Intentionally not registered: the POST run and retry routes. Their handlers are tested, but `create_app` registers them only when given a judge stage, and the deployed `app` passes none. Do not register them until the live provider check has passed and the human has approved it (both need separate authorisation). Stage A alone is not that approval.
 
-Next: human review, then the separately authorised live provider check (ADR-007).
+Next: human review of the Stage B script, then the separately authorised Stage B live run.

@@ -1,3 +1,7 @@
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -121,3 +125,16 @@ def test_blank_secret_from_environment_becomes_none(monkeypatch, field):
 def test_non_blank_secret_is_kept():
     s = make_settings(tribunal_access_code="  code  ")
     assert s.tribunal_access_code.get_secret_value() == "  code  "
+
+
+# ---- the developer's .env file ----
+
+
+def test_the_suite_ignores_the_env_file_but_the_application_reads_it():
+    """conftest.py shuts the file out for tests only. Nothing here opens it."""
+    assert Settings.model_config["env_file"] is None
+    code = ("from app.config import ENV_FILE, REPO_ROOT, Settings; "
+            "print(Settings.model_config['env_file'] == ENV_FILE == REPO_ROOT / '.env')")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          timeout=60, cwd=Path(__file__).resolve().parents[1] / "backend")
+    assert done.stdout.strip() == "True", done.stderr

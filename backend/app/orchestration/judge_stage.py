@@ -1,8 +1,9 @@
 """The boundary between orchestration and the judge agents.
 
-Orchestration decides *when* judges run; a JudgeStage decides *how*. No real
-implementation exists yet, so the application registers no route that could
-start a run (see ``app.main.create_app``).
+Orchestration decides *when* judges run; a JudgeStage decides *how*. The real
+implementation is ``app.orchestration.tribunal_judges.TribunalJudgeStage``. The
+deployed application is deliberately given none, so it registers no route that
+could start a run (see ``app.main.create_app``).
 """
 
 from __future__ import annotations
