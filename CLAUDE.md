@@ -78,7 +78,7 @@ Runs before the backend accepts requests. It handles runs in CREATED, ADVOCATES_
 Plan, implement, verify, then stop for human review before the next major task.
 
 ## Current project progress
-Latest code checkpoint: d67dec5 (HEAD and origin/main when last checked). Committed on main:
+Latest code checkpoint: d67dec5. Latest commit: c909eea, documentation only (HEAD and origin/main when last checked). Committed on main:
 - 4d6b96e: Milestone 1 documentation.
 - bf2d18c: FastAPI backend foundation.
 - 0785291, fc2f5c5: CLAUDE.md created, then aligned with the specifications.
@@ -93,6 +93,7 @@ Latest code checkpoint: d67dec5 (HEAD and origin/main when last checked). Commit
 - 828dc28: Stage A report (docs/verification/STAGE_A_LIVE_JUDGE_VERIFICATION.md).
 - 216b8e2: Stage B seven-agent live verification script (backend/scripts/verify_live_tribunal.py) and its mocked tests.
 - d67dec5: sequential Stage B harness: one call at a time, and no provider-written error text in the exported evidence.
+- c909eea: CLAUDE.md updated after the incomplete Stage B run.
 
 Both prompt sets are frozen at version 1.0.0. Any wording change needs human review, a new version and an appended digest; never replace an existing digest.
 - Advocates: PROMPT_VERSION, tests/test_advocate_prompts.py, sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7
@@ -100,11 +101,15 @@ Both prompt sets are frozen at version 1.0.0. Any wording change needs human rev
 
 **Current milestone: live provider verification (ADR-007).**
 - Stage A passed on 25 December 2026: three successful real judge calls, using hand-written sample arguments. It does not show that live advocates or a full seven-agent run work.
-- Stage B is a full seven-agent live run. The first live execution (25 December 2026) ended INCOMPLETE: ADV-02 and ADV-04 succeeded, ADV-01 and ADV-03 received HTTP 402, and no judge started. Nothing was retried.
+- Stage B is a full seven-agent live run. The first live execution (25 December 2026, concurrent) ended INCOMPLETE: ADV-02 and ADV-04 succeeded, ADV-01 and ADV-03 received HTTP 402, and no judge started. Nothing was retried.
 - Root cause: the advocates were called concurrently, and OpenRouter reserves credit for requests in flight, so it rejected two of them as exceeding the available credits.
 - The Stage B script therefore calls one agent at a time (`MAX_CONCURRENT = 1`, passed to the orchestrator as `max_concurrent`). The application passes nothing and keeps its limit of four, so a sequential run does not show that concurrent live calls work.
 - The latest dry run passed: seven mocked calls, no live calls. The script runs in dry-run mode by default and needs Docker.
-- **A fresh seven-call Stage B live execution is pending and needs separate human authorisation.** The incomplete run is not resumed; there is no recovery mode.
+- **The fresh sequential Stage B run completed on 25 December 2026** (run `ff607469-4ca4-41fc-aea5-0d06e934f727`): 7 of 7 calls returned HTTP 200, and all four advocates and three judges completed, with a maximum concurrency of one. Total reported cost: $0.01244476. The incomplete run was not resumed; there is no recovery mode.
+- **Reviewer's decision** (docs/verification/STAGE_B_LIVE_HUMAN_REVIEW.md): technical execution is ACCEPTED. Substantive content quality is **NOT ACCEPTED AS VALIDATED**: material factual, chronology and structural defects remain, and the automated checks detected none of them.
+- The three verdicts of that run are independent historical outputs. Do not regenerate, overwrite or combine them, or present them as a final human judgment.
+- The corrective work in section 10 of that report is recommended only. None of it has been approved or started.
+- Any further live run needs separate human authorisation.
 
 Judge agents (complete):
 - Judge profiles, prompts and output schema: backend/app/agents/judge_profiles.py, judge_prompts.py, judge_schemas.py.
@@ -133,12 +138,14 @@ Known limitations:
 - Repeated manual START (J6): if a stored advocate argument is permanently unusable, every START of a judge fails with HTTP 500. No attempt is created, so the two-attempt limit never applies and the request can be repeated indefinitely. State is unchanged and the advocates' results are kept; only a new run helps. No policy has been decided.
 - An unexpected error while judge attempts are created ends the last advocate as INTERNAL_ERROR and its result is lost (API_CONTRACT section 8.3).
 
-The only live OpenRouter calls made are the three of Stage A and the four of the incomplete Stage B run. No deployment has been made. Not verified: live output of ADV-01 and ADV-03; live judges using live advocate output; a full live run (Stage B); concurrent live calls; Supabase or production database connectivity; deployment.
+The only live OpenRouter calls made are the three of Stage A, the four of the incomplete Stage B run and the seven of the sequential Stage B run. No deployment has been made. Not verified: the factual quality of agent output; that concurrent live calls work (the only concurrent attempt was partly refused); Supabase or production database connectivity; deployment.
 
 Not implemented: React frontend.
 
-Intentionally not registered: the POST run and retry routes. Their handlers are tested, but `create_app` registers them only when given a judge stage, and the deployed `app` passes none. Do not register them until the live provider check has passed and the human has approved it (both need separate authorisation). Stage A and the incomplete Stage B run are not that approval.
+Intentionally not registered: the POST run and retry routes. Their handlers are tested, but `create_app` registers them only when given a judge stage, and the deployed `app` passes none. Do not register them until the live provider check has passed and the human has approved it (both need separate authorisation). Stage A, both Stage B runs and the acceptance of the technical execution are not that approval.
 
-The evidence of the incomplete Stage B run is backed up at `C:\Users\DELL\Documents\Tribunal-Stage-B-20261225`. Do not delete or change that backup.
+Preserved live evidence, outside the repository. Do not delete or change either folder:
+- Sequential Stage B run (completed): `C:\Users\DELL\Documents\Tribunal-Stage-B-Sequential`. The report lists the SHA-256 hashes of its 12 files.
+- Earlier concurrent Stage B run (incomplete): `C:\Users\DELL\Documents\Tribunal-Stage-B-20261225`.
 
-Next: the separately authorised fresh Stage B live run, then human review of its evidence.
+Next: a human decision on the corrective work recommended in the Stage B report.
