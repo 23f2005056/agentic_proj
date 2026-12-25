@@ -55,12 +55,17 @@ class Orchestrator:
         *,
         judge_stage: JudgeStage,
         model_id: str,
+        max_concurrent: int | None = None,
     ) -> None:
+        """``max_concurrent`` overrides the limit; the application never sets it."""
+        limit = MAX_CONCURRENT_EXECUTIONS if max_concurrent is None else max_concurrent
+        if limit < 1:  # nothing would ever start
+            raise ValueError("max_concurrent must be at least 1.")
         self._session_factory = session_factory
         self._client = client
         self.judge_stage = judge_stage
         self.model_id = model_id
-        self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_EXECUTIONS)
+        self._semaphore = asyncio.Semaphore(limit)
         # Strong references: asyncio itself keeps only weak ones.
         self._tasks: set[asyncio.Task[None]] = set()
 

@@ -19,6 +19,10 @@ Each call is recorded on disk before it is sent. A file that still says IN_FLIGH
 means that the process ended during the call: the request might have reached the
 provider and might be billable. Nothing is ever sent again.
 
+Agents are called one at a time, because concurrent requests can be refused with HTTP
+402 when the provider reserves credit for each of them. A waiting agent stays PENDING
+and its timeout has not started. So a run does not show that concurrent calls work.
+
 It calls the functions the POST handler calls, but the web application is neither
 imported nor started, so no route exists. The call limit applies to one invocation.
 It bounds the number of calls, not their price.
@@ -89,6 +93,7 @@ from app.providers.openrouter import OpenRouterClient  # noqa: E402
 
 # Written out here, so that a change elsewhere cannot widen what was approved.
 MAX_CALLS = 7
+MAX_CONCURRENT = 1  # the application itself allows four
 APPROVED_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 APPROVED_MODEL = "qwen/qwen4-35b-a3b"
 APPROVED_TIMEOUT_SECONDS = 120
@@ -99,6 +104,15 @@ UNCERTAIN_CALL = (
     "No response was recorded. The request might have reached the provider and might be "
     "billable. It is never sent again automatically."
 )
+OMITTED_TEXT = (
+    "The detailed provider message was omitted from this export for privacy: it could "
+    "identify the account."
+)
+RETRY_AFTER_TEXT = {
+    "NONE": "none received",
+    "DELAY_SECONDS": "a valid delay in seconds, whose number is not kept",
+    "REJECTED": "not a valid delay or date, so not kept",
+}
 PROVIDER_PREFERENCES = {"require_parameters": True, "allow_fallbacks": False}
 REQUEST_FIELDS = {"model", "messages", "stream", "response_format", "provider"}
 
@@ -170,7 +184,8 @@ class TribunalTransport(httpx.AsyncBaseTransport):
 
     Every check and the count happen before the first ``await``, so concurrent
     requests cannot slip past together. A call is counted before it is sent, so a
-    failed or timed-out call also uses the budget. Request headers are never read.
+    failed or timed-out call also uses the budget. Request headers are never read, and
+    ``Retry-After`` is the only response header recorded.
     ``on_start`` runs before a call is sent; if it raises, the call is not sent.
     ``on_end`` runs when a call ends, with or without a response, and must not raise.
     """
@@ -221,7 +236,7 @@ class TribunalTransport(httpx.AsyncBaseTransport):
         call = {
             "number": len(self.calls) + 1, "agent": agent_id, "sent": sent,
             "status": "IN_FLIGHT", "failure": None,
-            "http_status": None, "body": None, "unparsed_text": None,
+            "http_status": None, "retry_after": None, "body": None, "unparsed_text": None,
             "latency_seconds": None, "started_after_seconds": self._elapsed(),
             "started_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -252,6 +267,7 @@ class TribunalTransport(httpx.AsyncBaseTransport):
                 self.in_flight -= 1
                 call["latency_seconds"] = round(time.monotonic() - started, 2)
             call["http_status"], call["status"] = response.status_code, "RESPONSE_RECEIVED"
+            call["retry_after"] = response.headers.get("retry-after")
             try:
                 call["body"] = json.loads(content)
             except ValueError:
@@ -263,12 +279,145 @@ class TribunalTransport(httpx.AsyncBaseTransport):
             if call["status"] == "IN_FLIGHT":
                 call["status"] = "NO_RESPONSE"  # timed out, cancelled or disconnected
             self._on_end(call)
+        if is_error_answer(call) and isinstance(call["body"], dict):
+            content = json.dumps(rebuilt_error_answer(call["body"])).encode("ascii")
         # The body is already decoded, so encoding headers are not passed on.
         kept = {k: v for k, v in response.headers.items() if k in ("content-type", "retry-after")}
         return httpx.Response(response.status_code, headers=kept, content=content)
 
     async def aclose(self) -> None:
         await self._inner.aclose()
+
+
+# ---- provider errors ----
+
+# Nothing the provider wrote freely in an error is kept: a company name or a plain
+# account number cannot be recognised reliably, whichever field it is in. Kept are
+# only an HTTP-like code, a date of a fixed form, and field names from this list.
+KNOWN_METADATA_FIELDS = frozenset({
+    "error_type", "flagged_input", "headers", "is_byok", "model_slug", "previous_errors",
+    "provider_code", "provider_name", "raw", "reasons", "retry_after_seconds",
+    "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset",
+})
+OTHER_FIELD = "(other field)"
+LONGEST_RETRY_DELAY = 7 * 24 * 3600
+HTTP_DATE = "%a, %d %b %Y %H:%M:%S GMT"
+
+
+def _errors_of(body: Any) -> tuple[Any, list[Any]]:
+    """The error of an answer, and the error of each choice (None without one)."""
+    if not isinstance(body, dict):
+        return None, []
+    choices = body.get("choices")
+    return body.get("error"), [
+        choice.get("error") if isinstance(choice, dict) else None
+        for choice in (choices if isinstance(choices, list) else [])]
+
+
+def is_error_answer(call: dict[str, Any]) -> bool:
+    """Whether an answer arrived that is not an ordinary completion.
+
+    The application reads only the first choice, so an error in a later one does not
+    make a valid result an error. Nothing of a later choice is kept anywhere.
+    """
+    error, of_choices = _errors_of(call["body"])
+    return call["http_status"] is not None and (
+        not 200 <= call["http_status"] < 300
+        or not isinstance(call["body"], dict)
+        or bool(error or (of_choices and of_choices[0]))
+    )
+
+
+def safe_error_code(code: Any) -> int | None:
+    """An HTTP-like number, or nothing: any other code could be an identifier."""
+    is_number = isinstance(code, int) and not isinstance(code, bool)
+    return code if is_number and 100 <= code <= 599 else None
+
+
+def describe_retry_after(value: str | None) -> tuple[str, str | None]:
+    """The kind of a Retry-After value, and the value itself only if it is a date.
+
+    A delay in seconds could also be a short account number, so its number is not kept.
+    """
+    if value is None:
+        return "NONE", None
+    if re.fullmatch(r"[0-9]{1,6}", value) and int(value) <= LONGEST_RETRY_DELAY:
+        return "DELAY_SECONDS", None
+    try:
+        # Written out again, so that nothing but the date itself can be in the value.
+        if datetime.strptime(value, HTTP_DATE).strftime(HTTP_DATE) == value:
+            return "HTTP_DATE", value
+    except ValueError:
+        pass
+    return "REJECTED", None
+
+
+def _metadata_fields(metadata: Any) -> list[str]:
+    """Known names, also one level down. An unknown name could be an identifier."""
+    if not isinstance(metadata, dict):
+        return []
+    names = set()
+    for name, inner in metadata.items():
+        shown = name if name in KNOWN_METADATA_FIELDS else OTHER_FIELD
+        names.add(shown)
+        for below in inner if isinstance(inner, dict) else ():
+            names.add(f"{shown}.{below if below in KNOWN_METADATA_FIELDS else OTHER_FIELD}")
+    return sorted(names)
+
+
+def _has_provider_text(call: dict[str, Any]) -> bool:
+    """Whether the answer held any text, or a message of any type, that is not kept."""
+    if call["unparsed_text"]:
+        return True
+    waiting: list[tuple[str | None, Any]] = [(None, call["body"])]
+    while waiting:
+        name, value = waiting.pop()
+        if isinstance(value, dict):
+            waiting += value.items()
+        elif isinstance(value, list):
+            waiting += [(name, item) for item in value]
+        elif value and isinstance(value, str):
+            return True
+        elif value is not None and name in ("message", "detail", "raw"):
+            return True
+    return False
+
+
+def error_details(call: dict[str, Any]) -> dict[str, Any]:
+    """What is kept of an error answer. It is for the reader; nothing acts on it."""
+    error, of_choices = _errors_of(call["body"])
+    errors = [e for e in (error, *of_choices) if isinstance(e, dict)]
+    codes = [safe_error_code(e.get("code")) for e in errors]
+    kind, date = describe_retry_after(call["retry_after"])
+    return {
+        "http_status": call["http_status"],
+        "error_code": next((code for code in codes if code is not None), None),
+        "retry_after_kind": kind,
+        "retry_after_date": date,
+        "metadata_fields": sorted({
+            name for e in errors for name in _metadata_fields(e.get("metadata"))}),
+        "provider_text_omitted": _has_provider_text(call),
+    }
+
+
+def rebuilt_error_answer(body: dict[str, Any]) -> dict[str, Any]:
+    """An error answer as the application gets it: only what classifies the failure.
+
+    The application can copy names, text and codes from an answer into its records,
+    which are exported. So the answer is built again from a safe code and the message,
+    which the application reads but never stores. All metadata is left out.
+    """
+    def rebuilt(error: Any) -> dict[str, Any]:
+        fields = error if isinstance(error, dict) else {}
+        return {"code": safe_error_code(fields.get("code")), "message": fields.get("message")}
+
+    error, of_choices = _errors_of(body)
+    answer: dict[str, Any] = {}
+    if error:
+        answer["error"] = rebuilt(error)
+    if of_choices and of_choices[0]:
+        answer["choices"] = [{"error": rebuilt(of_choices[0])}]
+    return answer
 
 
 async def dry_run_reply(request: httpx.Request) -> httpx.Response:
@@ -624,6 +773,7 @@ def check_run(transport: TribunalTransport, data: dict[str, Any]) -> dict[str, b
     return {
         "seven_calls_one_per_agent": set(calls) == set(AGENT_IDS),
         "no_call_was_refused": not transport.refused,
+        "one_call_at_a_time": transport.most_in_flight == MAX_CONCURRENT,
         "seven_different_system_messages": len(systems) == len(AGENT_IDS),
         "judge_user_messages_byte_identical":
             len(users) == len(JUDGE_IDS) and len({u.encode("utf-8") for u in users}) == 1,
@@ -684,7 +834,8 @@ async def _drive(
     """What the POST handler does after creating a run, then wait for the end."""
     async with OpenRouterClient.from_settings(settings, transport=transport) as client:
         orchestrator = Orchestrator(
-            factory, client, judge_stage=TribunalJudgeStage(), model_id=settings.tribunal_model_id)
+            factory, client, judge_stage=TribunalJudgeStage(),
+            model_id=settings.tribunal_model_id, max_concurrent=MAX_CONCURRENT)
         try:
             await orchestrator.dispatch_run(run_id)
             await orchestrator.wait_idle()
@@ -699,7 +850,8 @@ def new_report(settings: Settings, mode: str) -> dict[str, Any]:
         "passed": False, "checks_passed": False,
         "run_id": None, "run_status": None,
         "calls_made": 0, "call_limit": MAX_CALLS, "calls": {}, "calls_refused": [],
-        "most_calls_in_flight": 0, "timeout_seconds": settings.tribunal_agent_timeout_seconds,
+        "max_concurrent": MAX_CONCURRENT, "most_calls_in_flight": 0,
+        "timeout_seconds": settings.tribunal_agent_timeout_seconds,
         "prompt_digests": prompt_digests(), "problems": [],
         "database_records": "NOT_EXPORTED", "exported_files": [],
         "container": None, "container_id": None, "container_status": "IN_USE",
@@ -720,6 +872,15 @@ class CallLog:
     def _record(self, call: dict[str, Any]) -> dict[str, Any]:
         record = call_record(call)
         del record["judge"]
+        # Replaced by error_details: both can hold text written by the provider.
+        del record["provider_error"], record["unparsed_text"]
+        record["error_details"] = None
+        if is_error_answer(call):
+            for name in ("served_model", "upstream_provider", "generation_id", "finish_reason",
+                         "content"):
+                record[name] = None
+            record["tokens"] = dict.fromkeys(record["tokens"])
+            record["error_details"] = error_details(call)
         uncertain = call["status"] != "RESPONSE_RECEIVED"
         return {
             "agent": call["agent"],
@@ -946,7 +1107,16 @@ def _agent_lines(
         return [*lines, f"Call status: {call['status']}. {UNCERTAIN_CALL}", ""]
     content = call["record"]["content"]
     if content is None:
-        return [*lines, f"The provider answered with HTTP {call['http_status']} and no text.", ""]
+        lines += [f"The provider answered with HTTP {call['http_status']} and no output.", ""]
+        details = call["record"]["error_details"]
+        if details is not None:
+            retry_after = details["retry_after_date"] or RETRY_AFTER_TEXT[
+                details["retry_after_kind"]]
+            lines += [f"Retry-After: {retry_after}. More is in `call-{agent_id}.json`. "
+                      "Nothing was retried.", ""]
+            if details["provider_text_omitted"]:
+                lines += [OMITTED_TEXT, ""]
+        return lines
     lines += ["**Text from the recorded provider response, not from a completed database "
               "record.** The application did not confirm it as this agent's result.", ""]
     output = _parsed(call)

@@ -7,10 +7,12 @@ import asyncio
 import io
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,6 +28,7 @@ import verify_live_tribunal as script  # noqa: E402
 from app.agents.registry import ADVOCATE_IDS, JUDGE_IDS  # noqa: E402
 from app.db.models import AgentExecution  # noqa: E402
 from app.db.session import build_engine, create_session_factory  # noqa: E402
+from app.providers.errors import UnsupportedStructuredOutputError  # noqa: E402
 from app.providers.openrouter import OPENROUTER_URL  # noqa: E402
 
 KEY = "sk-or-v1-STAGEBSECRET"
@@ -137,29 +140,18 @@ def test_seven_agents_run_once_and_the_judges_use_the_real_outputs(live, capsys)
              "completion_tokens_details": {"reasoning_tokens": 2}}
     marks = {a: f"MARK {a} <é>" for a in ADVOCATE_IDS}
 
-    class Meeting(Provider):
-        """Every advocate call waits until all four have arrived."""
-
-        async def __call__(self, request):
-            reply = await super().__call__(request)
-            async with asyncio.timeout(20):
-                while len(self.requests) < 4:
-                    await asyncio.sleep(0.01)
-            return reply
-
-    provider = Meeting(
+    provider = Provider(
         {a: altered(output={"position": marks[a]}, usage=usage) for a in ADVOCATE_IDS}
         | {j: altered(usage=usage, provider="Upstream") for j in JUDGE_IDS})
     result = live(provider)
     report = result.report
     assert result.code == 0 and report["passed"] and report["run_status"] == "COMPLETED"
     assert (report["mode"], report["status"], report["calls_made"]) == ("live", "finished", 7)
-    assert set(provider.agents[:4]) == set(ADVOCATE_IDS)
-    assert set(provider.agents[4:]) == set(JUDGE_IDS) and len(provider.agents) == 7
-    assert report["most_calls_in_flight"] == 4  # the advocates really overlapped
+    assert provider.agents == list(ALL)
+    assert (report["max_concurrent"], report["most_calls_in_flight"]) == (1, 1)
     assert report["total_reported_cost"] == 0.07
     assert all(all(a["checks"].values()) and len(a["checks"]) == 16 for a in report["agents"])
-    assert len(report["checks"]) == 10 and all(report["checks"].values())
+    assert len(report["checks"]) == 11 and all(report["checks"].values())
 
     judges = [body["messages"] for a, body in provider.requests if a in JUDGE_IDS]
     assert len({m[1]["content"] for m in judges}) == 1
@@ -276,7 +268,7 @@ def test_a_technically_wrong_reply_is_not_passed(live):
 
 @pytest.mark.parametrize("stage", [ADVOCATE_IDS, JUDGE_IDS])
 def test_ctrl_c_exports_what_exists_and_sends_nothing_more(live, pg_url, stage):
-    """The interrupt arrives once one agent is recorded and the others still wait."""
+    """The interrupt arrives during the second call of a stage, the first being recorded."""
     first = stage[0]
 
     def first_is_recorded():
@@ -295,8 +287,7 @@ def test_ctrl_c_exports_what_exists_and_sends_nothing_more(live, pg_url, stage):
             if agent_id in stage and agent_id != first:
                 if agent_id == stage[1]:
                     async with asyncio.timeout(20):
-                        while len(self.requests) < 4 or not await asyncio.to_thread(
-                                first_is_recorded):
+                        while not await asyncio.to_thread(first_is_recorded):
                             await asyncio.sleep(0.05)
                     signal.raise_signal(signal.SIGINT)
                 await asyncio.sleep(30)
@@ -306,7 +297,7 @@ def test_ctrl_c_exports_what_exists_and_sends_nothing_more(live, pg_url, stage):
     result = live(provider)
     assert result.code == 1 and result.report["status"] == "aborted: KeyboardInterrupt"
     assert result.report["run_status"] == "INTERRUPTED"
-    assert len(provider.agents) == len(set(provider.agents))
+    assert provider.agents == list(ALL[:ALL.index(stage[1]) + 1])
     after = statuses(result)
     assert after[first] == "COMPLETED"
     assert {after[a] for a in stage[1:]} == {"FAILED"}
@@ -318,6 +309,294 @@ def test_ctrl_c_exports_what_exists_and_sends_nothing_more(live, pg_url, stage):
         "NO_RESPONSE", "UNKNOWN", "CancelledError")
     assert "might be billable" in waiting["note"]
     assert result.database.removed
+
+
+# ---- one agent at a time ----
+
+
+@pytest.fixture
+def short_timeout(monkeypatch):
+    """A real one-second deadline in the real adapter, in place of 120 seconds."""
+    monkeypatch.setattr(script, "APPROVED_TIMEOUT_SECONDS", 1)
+    monkeypatch.setenv("TRIBUNAL_AGENT_TIMEOUT_SECONDS", "1")
+
+
+class Slow(Provider):
+    """Every reply takes ``delay`` seconds, or the time given for that agent."""
+
+    def __init__(self, delay, **special):
+        super().__init__()
+        self.delay, self.special, self.active, self.peak = delay, special, 0, 0
+
+    async def __call__(self, request):
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            agent_id = agent_of(json.loads(request.content)).replace("-", "")
+            await asyncio.sleep(self.special.get(agent_id, self.delay))
+            return await super().__call__(request)
+        finally:
+            self.active -= 1
+
+
+def test_waiting_for_a_turn_does_not_use_up_the_timeout(live, short_timeout):
+    """The fourth advocate waits longer than the deadline and still completes."""
+    provider = Slow(0.45)
+    result = live(provider)
+    assert result.code == 0 and provider.peak == 1 and result.report["timeout_seconds"] == 1
+    assert statuses(result) == dict.fromkeys(ALL, "COMPLETED")
+    rows = {e["agent_id"]: e for e in read(result.folder, "executions.json")["executions"]}
+    fourth = datetime.fromisoformat(rows["ADV-04"]["started_at"])
+    assert (fourth - datetime.fromisoformat(rows["ADV-04"]["created_at"])).total_seconds() > 1
+    for earlier, later in zip(ALL, ALL[1:]):  # a waiting agent has not started
+        assert rows[earlier]["completed_at"] <= rows[later]["started_at"]
+
+
+def test_the_timeout_still_ends_a_slow_call_and_the_next_agent_gets_its_own(live, short_timeout):
+    provider = Slow(0.45, ADV02=30)
+    result = live(provider)
+    assert result.code == 1 and result.report["run_status"] == "INCOMPLETE"
+    assert statuses(result) == {**dict.fromkeys(ADVOCATE_IDS, "COMPLETED"),
+                                "ADV-02": "TIMED_OUT", **dict.fromkeys(JUDGE_IDS)}
+    call = read(result.folder, "call-ADV-02.json")
+    assert call["call_status"] == "NO_RESPONSE" and 0.9 <= call["latency_seconds"] < 5
+    assert call["error_details"] is None and provider.agents == ["ADV-01", "ADV-03", "ADV-04"]
+
+
+def test_overlapping_calls_would_be_noticed(live, monkeypatch):
+    monkeypatch.setattr(script, "MAX_CONCURRENT", 4)
+    real = script.check_run
+
+    def check(transport, data):
+        monkeypatch.setattr(script, "MAX_CONCURRENT", 1)
+        return real(transport, data)
+
+    monkeypatch.setattr(script, "check_run", check)
+    result = live(Slow(0.3))
+    assert result.code == 1 and not result.report["checks"]["one_call_at_a_time"]
+
+
+# ---- provider errors ----
+
+COMPANY, ACCOUNT = "Jane Doe Holdings", "123456789012"  # nothing marks these as identifiers
+PRIVATE = (COMPANY, ACCOUNT, "JaneDoe", "user_2abcDEF9876", "someone@example.com", "acme-corp")
+DATE = "Fri, 25 Dec 2026 13:10:00 GMT"
+
+
+def leaks(text):
+    return [private for private in (*PRIVATE, KEY) if private in text]
+
+
+def refusal(status=402, text=COMPANY, **headers):
+    """An error answer with ``text`` in every place a provider could write it."""
+    return lambda reply: httpx.Response(status, headers=headers, json={
+        "id": text, "model": text, "provider": text, "user_id": text,
+        "usage": {"prompt_tokens": text, "cost": text},
+        "error": {
+            "code": status, "message": text, "detail": text,
+            "metadata": {
+                **dict.fromkeys(script.KNOWN_METADATA_FIELDS, text), text: text,
+                "headers": {"X-RateLimit-Reset": text, text: text}},
+        },
+        "choices": [{"finish_reason": text, "message": {"content": text}}],
+    })
+
+
+@pytest.mark.parametrize("text", PRIVATE)
+def test_no_text_of_a_refusal_is_exported(live, capsys, text):
+    """Every file is searched, including the audit trail and the database records."""
+    headers = {"x-account": text, "set-cookie": f"id={text}", "retry-after": text}
+    provider = Provider({"ADV-01": refusal(text=text, **headers)})
+    result = live(provider)
+    assert result.code == 1 and provider.agents == list(ADVOCATE_IDS)  # nothing sent twice
+    assert statuses(result)["ADV-01"] == "FAILED" and result.report["problems"] == []
+    call = read(result.folder, "call-ADV-01.json")
+    assert call["error_details"] == {
+        "http_status": 402, "error_code": 402,
+        "retry_after_kind": "REJECTED", "retry_after_date": None,
+        "metadata_fields": sorted([
+            *script.KNOWN_METADATA_FIELDS, "(other field)", "headers.X-RateLimit-Reset",
+            "headers.(other field)"]),
+        "provider_text_omitted": True}
+    written = "".join(p.read_text(encoding="utf-8") for p in result.folder.iterdir())
+    assert not leaks(written + capsys.readouterr().out)
+    review = (result.folder / "REVIEW.md").read_text(encoding="utf-8")
+    assert "Retry-After: not a valid delay or date, so not kept." in review
+    assert review.count("provider message was omitted from this export for privacy") == 1
+
+
+def nested(where, text):
+    """An error whose metadata holds ``text`` deeper inside the answer."""
+    metadata = {**dict.fromkeys(script.KNOWN_METADATA_FIELDS, text), "headers": {str(text): text},
+                "previous_errors": [{"message": text, "metadata": {"provider_name": text}}]}
+    error = {"code": 402, "message": text, "metadata": metadata}
+    return lambda reply: {
+        "choice": httpx.Response(200, json={"provider": text, "choices": [{"error": error}]}),
+        "choice of a refusal": httpx.Response(402, json={"choices": [{"error": error}]}),
+        "every choice": httpx.Response(200, json={
+            "error": error, "choices": [{"error": error}, {"error": error}]}),
+        "previous error": httpx.Response(402, json={"error": {"code": 402, "metadata": {
+            "previous_errors": [error, {"error": error}]}}}),
+        "error in an error": httpx.Response(402, json={"error": {"error": error}}),
+        "redirect": httpx.Response(302, json={"provider": text, "choices": [
+            {"message": {"content": str(text)}, "finish_reason": "stop"}]}),
+    }[where]
+
+
+@pytest.mark.parametrize("text", [COMPANY, ACCOUNT, int(ACCOUNT)])
+@pytest.mark.parametrize("where", [
+    "choice", "choice of a refusal", "every choice", "previous error", "error in an error",
+    "redirect"])
+def test_no_text_of_a_nested_error_is_exported(live, capsys, where, text):
+    result = live(Provider({"ADV-01": nested(where, text)}))
+    assert statuses(result)["ADV-01"] == "FAILED" and result.report["problems"] == []
+    names = {p.name for p in result.folder.iterdir()}
+    assert {"call-ADV-01.json", "report.json", "run.json", "audit.json", "executions.json",
+            "REVIEW.md"} <= names
+    for name in names:
+        assert not leaks((result.folder / name).read_text(encoding="utf-8")), name
+    assert not leaks(capsys.readouterr().out)
+    details = read(result.folder, "call-ADV-01.json")["error_details"]
+    assert details["error_code"] == (
+        None if where in ("error in an error", "redirect") else 402)
+    if "choice" in where:
+        assert {"provider_name", "headers.(other field)"} <= set(details["metadata_fields"])
+
+
+def test_an_error_in_a_later_choice_does_not_spoil_a_result_or_leak(live, capsys):
+    def reply(ordinary):
+        body = json.loads(ordinary.content)
+        body["choices"].append({"error": {"message": COMPANY, "metadata": {
+            "provider_name": COMPANY, "raw": ACCOUNT}}})
+        return httpx.Response(200, json=body)
+
+    result = live(Provider({"ADV-01": reply}))
+    assert result.code == 0
+    written = "".join(p.read_text(encoding="utf-8") for p in result.folder.iterdir())
+    assert not leaks(written + capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("code", [-5551234, 37, 5551234, "345", COMPANY])
+def test_an_unusual_code_does_not_reach_the_applications_message(live, code):
+    result = live(Provider({
+        "ADV-01": lambda _: httpx.Response(200, json={"error": {"code": code}})}))
+    assert result.report["agents"][0]["safe_error_message"] == "The provider returned HTTP 200."
+
+
+@pytest.mark.parametrize(("value", "kind", "shown"), [
+    ("86413", "DELAY_SECONDS", "a valid delay in seconds, whose number is not kept"),
+    (DATE, "HTTP_DATE", DATE), (None, "NONE", "none received")])
+def test_a_valid_retry_after_is_described_and_not_acted_on(live, capsys, value, kind, shown):
+    headers = {} if value is None else {"retry-after": value}
+    provider = Provider({"ADV-01": refusal(**headers)})
+    result = live(provider)
+    assert provider.agents == list(ADVOCATE_IDS)
+    details = read(result.folder, "call-ADV-01.json")["error_details"]
+    assert (details["retry_after_kind"], details["retry_after_date"]) == (
+        kind, value if kind == "HTTP_DATE" else None)
+    review = (result.folder / "REVIEW.md").read_text(encoding="utf-8")
+    assert f"Retry-After: {shown}." in review
+    if kind == "DELAY_SECONDS":  # the number itself is in no file
+        for path in result.folder.iterdir():
+            assert not re.search(rf"(?<![0-9a-f]){value}(?![0-9a-f])",
+                                 path.read_text(encoding="utf-8")), path.name
+        assert value not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ["0", "7", "120", "604800"])
+def test_a_valid_delay_is_only_indicated(value):
+    assert script.describe_retry_after(value) == ("DELAY_SECONDS", None)
+
+
+@pytest.mark.parametrize("value", [DATE, "Mon, 01 Feb 2027 00:00:00 GMT"])
+def test_a_valid_date_is_kept(value):
+    assert script.describe_retry_after(value) == ("HTTP_DATE", value)
+
+
+@pytest.mark.parametrize("value", [
+    *PRIVATE, "", " ", "604801", "-5", "+5", "1.5", "7 ", "7s", "1e3", "\u0667", "7\n",
+    f"{DATE} {COMPANY}", f"{COMPANY} {DATE}", f"{DATE}\n", DATE.lower(),
+    "Mon, 25 Dec 2026 13:10:00 GMT",  # the wrong day of the week
+    "Fri, 32 Dec 2026 13:10:00 GMT", "Fri, 25 Dec 2026 13:10:00 EST", "2026-12-25T13:10:00Z",
+])
+def test_any_other_retry_after_is_rejected(value):
+    assert script.describe_retry_after(value) == ("REJECTED", None)
+
+
+@pytest.mark.parametrize("reply", [
+    httpx.Response(503, text=f"<p>{COMPANY} {ACCOUNT}</p>"),
+    httpx.Response(200, text=f"<p>{COMPANY} {ACCOUNT}</p>"),
+    httpx.Response(302, text=COMPANY),
+    httpx.Response(429, json=[COMPANY]),
+    httpx.Response(200, json=COMPANY),
+    httpx.Response(200, json={"error": COMPANY, "provider": COMPANY}),
+    httpx.Response(200, json={"error": {"code": ACCOUNT, "metadata": {COMPANY: ACCOUNT}}}),
+    httpx.Response(200, json={"provider": COMPANY, "choices": [
+        {"error": {"message": COMPANY}, "message": {"content": COMPANY}}]}),
+])
+def test_an_error_answer_of_any_form_is_recorded_without_its_text(live, reply):
+    result = live(Provider({"ADV-01": lambda _: reply}))
+    assert statuses(result)["ADV-01"] == "FAILED" and result.report["problems"] == []
+    details = read(result.folder, "call-ADV-01.json")["error_details"]
+    assert details["http_status"] == reply.status_code and details["error_code"] is None
+    assert details["provider_text_omitted"]
+    assert not leaks("".join(p.read_text(encoding="utf-8") for p in result.folder.iterdir()))
+
+
+def test_the_failure_is_still_classified_by_the_application(live):
+    """The guard rebuilds an error, but its message still reaches the adapter."""
+    result = live(Provider({"ADV-01": lambda _: httpx.Response(404, json={
+        "provider": COMPANY, "error": {"message": "No endpoints found", "metadata": {}}})}))
+    expected = UnsupportedStructuredOutputError.default_message
+    assert result.report["agents"][0]["safe_error_message"] == expected
+
+
+def recorded(status, body, unparsed=None):
+    """The record of one answer."""
+    return script.CallLog(None, {})._record({
+        "number": 1, "agent": "ADV-01", "sent": body_for("ADV-01"), "status": "RESPONSE_RECEIVED",
+        "failure": None, "http_status": status, "retry_after": None, "body": body,
+        "unparsed_text": unparsed, "latency_seconds": 1, "started_after_seconds": 0,
+        "started_at": "now"})
+
+
+@pytest.mark.parametrize("code", [100, 402, 429, 599])
+def test_an_http_like_error_code_is_kept(code):
+    assert recorded(402, {"error": {"code": code}})["error_details"]["error_code"] == code
+
+
+@pytest.mark.parametrize("code", [
+    True, False, 99, 600, -402, 123456789012, 402.0, "402", *PRIVATE, None, ["x"], {"a": "x"}])
+def test_any_other_error_code_is_not_exported(code):
+    details = recorded(402, {"error": {"code": code}})["error_details"]
+    assert details["error_code"] is None and details["http_status"] == 402
+
+
+@pytest.mark.parametrize("value", [COMPANY, ACCOUNT, 123456789012, [COMPANY], {COMPANY: ACCOUNT}])
+@pytest.mark.parametrize("field", sorted(script.KNOWN_METADATA_FIELDS))
+def test_no_metadata_value_is_exported(field, value):
+    record = recorded(402, {"error": {"code": 402, "metadata": {field: value}}})
+    assert field in record["error_details"]["metadata_fields"]
+    assert not leaks(json.dumps(record))
+
+
+@pytest.mark.parametrize(("body", "unparsed", "omitted"), [
+    ({"error": {"code": 402}}, None, False),
+    ({"error": {"code": 402, "message": None, "metadata": {"raw": None}}}, None, False),
+    (None, "", False),
+    ({"error": {"message": COMPANY}}, None, True),
+    ({"error": {"message": 123456789012}}, None, True),
+    ({"error": {"detail": COMPANY}}, None, True),
+    ({"error": {"metadata": {"raw": COMPANY}}}, None, True),
+    ({"error": {"metadata": {"raw": {"a": [COMPANY]}}}}, None, True),
+    ({"choices": [{"error": {"message": COMPANY}}]}, None, True),
+    ({"error": COMPANY}, None, True), ([COMPANY], None, True),
+    (None, COMPANY, True),
+])
+def test_omitted_provider_text_is_reported_correctly(body, unparsed, omitted):
+    record = recorded(402, body, unparsed)
+    assert record["error_details"]["provider_text_omitted"] is omitted
+    assert not leaks(json.dumps(record))
 
 
 # ---- evidence ----
@@ -333,8 +612,7 @@ def test_each_response_is_on_disk_when_its_call_ends(live, tmp_path):
             return await super().__call__(request)
 
     assert live(Watching()).code == 0
-    advocates = {f"call-{a}.json" for a in ADVOCATE_IDS}
-    assert seen[0] == set() and all(advocates <= names for names in seen[4:])
+    assert seen == [{f"call-{a}.json" for a in ALL[:number]} for number in range(7)]
 
 
 def test_a_failed_export_keeps_the_database(live, monkeypatch, capsys):
@@ -451,7 +729,7 @@ def test_a_call_that_cannot_be_recorded_first_is_not_sent(live, monkeypatch):
 
 
 def test_a_forced_termination_leaves_the_calls_in_flight(tmp_path, pg_url):
-    """The process ends at once, without any cleanup, while four calls wait."""
+    """The process ends at once, without any cleanup, during the second call."""
     child = """
 import asyncio, os, sys
 sys.path[:0] = [sys.argv[1], sys.argv[2]]
@@ -463,9 +741,9 @@ script.DisposablePostgres = lambda: Database(os.environ.pop("CHILD_DATABASE"))
 sent = []
 async def provider(request):
     sent.append(1)
-    if len(sent) == 4:
+    if len(sent) == 2:
         os._exit(9)
-    await asyncio.sleep(30)
+    return await script.dry_run_reply(request)
 httpx.AsyncHTTPTransport = lambda **kw: httpx.MockTransport(provider)
 script.main([*LIVE, "--output-dir", sys.argv[3]])
 """
@@ -476,13 +754,13 @@ script.main([*LIVE, "--output-dir", sys.argv[3]])
          str(folder)], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 9, done.stderr
     assert sorted(p.name for p in folder.glob("call-*")) == [
-        f"call-{a}.json" for a in ADVOCATE_IDS]
-    for agent_id in ADVOCATE_IDS:
-        call = read(folder, f"call-{agent_id}.json")
-        assert (call["call_status"], call["provider_outcome"]) == ("IN_FLIGHT", "UNKNOWN")
-        assert "might be billable" in call["note"] and "never sent again" in call["note"]
+        "call-ADV-01.json", "call-ADV-02.json"]
+    assert read(folder, "call-ADV-01.json")["content"]
+    call = read(folder, "call-ADV-02.json")
+    assert (call["call_status"], call["provider_outcome"]) == ("IN_FLIGHT", "UNKNOWN")
+    assert "might be billable" in call["note"] and "never sent again" in call["note"]
     report = read(folder, "report.json")
-    assert report["calls"] == dict.fromkeys(ADVOCATE_IDS, "IN_FLIGHT")
+    assert report["calls"] == {"ADV-01": "RESPONSE_RECEIVED", "ADV-02": "IN_FLIGHT"}
     assert (report["passed"], report["container_status"]) == (False, "IN_USE")
     with pytest.raises(SystemExit, match="must be empty"):  # it is not resumed either
         script.Evidence(folder, KEY)
@@ -491,7 +769,7 @@ script.main([*LIVE, "--output-dir", sys.argv[3]])
 def test_a_lost_database_leaves_a_partial_review(
     postgres_server, monkeypatch, tmp_path, capsys
 ):
-    """This test's own container is killed after the first response was recorded."""
+    """This test's own container is killed during the second call."""
     created = []
 
     class Lost(script.DisposablePostgres):
@@ -502,17 +780,11 @@ def test_a_lost_database_leaves_a_partial_review(
     class Killing(Provider):
         async def __call__(self, request):
             reply = await super().__call__(request)
-            async with asyncio.timeout(30):
-                while len(self.requests) < 4:
-                    await asyncio.sleep(0.01)
-                if self.agents[0] == agent_of(json.loads(request.content)):
-                    await asyncio.to_thread(subprocess.run, ["docker", "kill", created[0]],
-                                            capture_output=True, timeout=30)
-                    killed.set()
-                await killed.wait()
+            if len(self.requests) == 2:
+                await asyncio.to_thread(subprocess.run, ["docker", "kill", created[0]],
+                                        capture_output=True, timeout=30)
             return reply
 
-    killed = asyncio.Event()
     provider = Killing()
     monkeypatch.setattr(script, "DisposablePostgres", Lost)
     monkeypatch.setattr(
@@ -520,17 +792,17 @@ def test_a_lost_database_leaves_a_partial_review(
     monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
     folder = tmp_path / "e"
     assert script.main([*LIVE, "--output-dir", str(folder)]) == 1
-    assert len(created) == 1 and sorted(provider.agents) == list(ADVOCATE_IDS)
+    assert len(created) == 1 and provider.agents == ["ADV-01", "ADV-02"]
     report = read(folder, "report.json")
     assert (report["database_records"], report["exported_files"], report["container_status"]) == (
         "NOT_EXPORTED", [], "MISSING")
     assert {a["database_record"] for a in report["agents"]} == {"UNAVAILABLE"}
     assert not report["passed"] and not report["checks_passed"]
-    assert all(read(folder, f"call-{a}.json")["content"] for a in ADVOCATE_IDS)
+    assert all(read(folder, f"call-{a}.json")["content"] for a in provider.agents)
     review = (folder / "REVIEW.md").read_text(encoding="utf-8")
-    assert "**PARTIAL REVIEW.**" in review and review.count("**closing**") == 4
+    assert "**PARTIAL REVIEW.**" in review and review.count("**closing**") == 2
     assert review.count("**Database record: unavailable.**") == 7
-    assert review.count("No call was made.") == 3
+    assert review.count("No call was made.") == 5
     for shown in (review, capsys.readouterr().out):
         assert "The container no longer exists." in shown and "was kept" not in shown
         assert "No database records were exported." in shown and KEY not in shown

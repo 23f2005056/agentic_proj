@@ -23,7 +23,11 @@ from app.orchestration.lifecycle import (
     retry_refusal,
     settle,
 )
-from app.orchestration.orchestrator import MAX_CONCURRENT_EXECUTIONS, DispatchError
+from app.orchestration.orchestrator import (
+    MAX_CONCURRENT_EXECUTIONS,
+    DispatchError,
+    Orchestrator,
+)
 from app.orchestration.reconcile import reconcile_interrupted_runs
 from app.orchestration.retry import (
     RetryNotEligibleError,
@@ -256,6 +260,37 @@ def test_executions_share_one_limit_and_wait_as_pending_without_a_session(factor
     assert client.peak == 4  # across two runs, advocates and judges
     assert len(client.calls) == 14
     assert run_status(factory, first) == run_status(factory, second) == "COMPLETED"
+
+
+def test_a_limit_of_one_runs_every_agent_alone_and_in_order(factory):
+    run_id = new_run(factory)
+
+    async def scenario():
+        client = FakeClient(gate=asyncio.Event())
+        orchestrator = Orchestrator(
+            factory, client, judge_stage=FakeJudgeStage(), model_id=MODEL, max_concurrent=1)
+        try:
+            await orchestrator.dispatch_run(run_id)
+            await until(lambda: client.active == 1)
+            await asyncio.sleep(0.2)
+            states = statuses(factory, run_id)
+            assert [states[a][1] for a in ADVOCATE_IDS] == ["RUNNING"] + ["PENDING"] * 3
+            client.gate.set()
+            await orchestrator.wait_idle()
+        finally:
+            await orchestrator.shutdown()
+        return client
+
+    client = asyncio.run(scenario())
+    assert client.peak == 1 and client.calls == list(ADVOCATE_IDS + JUDGE_IDS)
+    assert run_status(factory, run_id) == "COMPLETED"
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_a_limit_that_would_start_nothing_is_refused(factory, limit):
+    with pytest.raises(ValueError):
+        Orchestrator(factory, FakeClient(), judge_stage=FakeJudgeStage(), model_id=MODEL,
+                     max_concurrent=limit)
 
 
 # ---- dispatch and recording failures ----
