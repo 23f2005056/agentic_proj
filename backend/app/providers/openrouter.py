@@ -144,8 +144,9 @@ class OpenRouterClient:
                 "type": "json_schema",
                 "json_schema": {"name": SCHEMA_NAME, "strict": True, "schema": json_schema},
             },
-            # Never silently select an endpoint lacking structured-output support.
-            "provider": {"require_parameters": True},
+            # Only an endpoint that supports every parameter sent, including the
+            # strict schema, and no switch to another upstream provider if it fails.
+            "provider": {"require_parameters": True, "allow_fallbacks": False},
         }
         headers = {
             "Authorization": f"Bearer {self._api_key.get_secret_value()}",
@@ -156,7 +157,11 @@ class OpenRouterClient:
         status, response_headers, body = await self._post(payload, headers)
         elapsed = time.monotonic() - started
 
-        result = self._interpret(status, response_headers, body, requested_model)
+        try:
+            result = self._interpret(status, response_headers, body, requested_model)
+        except ProviderError as exc:
+            exc.served_provider = self._served_provider(body)
+            raise
         logger.info(
             "Provider call succeeded: model=%s status=%s elapsed=%.2fs request_id=%s",
             requested_model, status, elapsed, result.request_id,
@@ -264,6 +269,19 @@ class OpenRouterClient:
             return json.loads(body) if body else None
         except ValueError:
             return None
+
+    @classmethod
+    def _served_provider(cls, body: bytes) -> str | None:
+        """The upstream provider named in an unsuccessful response, if any."""
+        data = cls._load_json(body)
+        if not isinstance(data, dict):
+            return None
+        error = data.get("error")
+        metadata = error.get("metadata") if isinstance(error, dict) else None
+        name = data.get("provider") or (
+            metadata.get("provider_name") if isinstance(metadata, dict) else None
+        )
+        return name if isinstance(name, str) else None
 
     @staticmethod
     def _body_error_code(error: Any, default: int) -> int:

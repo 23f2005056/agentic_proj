@@ -210,6 +210,7 @@ async def _call_and_validate(
             exc.safe_message,
             raw_output=exc.raw_output,
             issues=({"field": "output", "issue": exc.safe_message},),
+            metadata=CallMetadata(served_provider=exc.served_provider),
         )
     except Exception as exc:
         logger.error("Unexpected error during an attempt: %s", type(exc).__name__)

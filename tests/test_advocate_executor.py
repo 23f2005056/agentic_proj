@@ -275,6 +275,22 @@ def test_token_usage_is_recorded_for_schema_failures(factory):
     assert events(factory, execution_id)[-1][1]["total_tokens"] == 18
 
 
+@pytest.mark.parametrize(("response", "name"), [
+    ((200, body(GENERATED)), "Some Provider"),
+    ((200, body("{", "length")), "Some Provider"),
+    ((200, body(None)), "Some Provider"),
+    ((400, {"error": {"code": 400, "message": "x", "metadata": {"provider_name": "Up"}}}), "Up"),
+    ((502, {"error": {"code": 502, "metadata": {"provider_name": 5}}}), None),
+    ((502, {"error": {"code": 502, "metadata": {"provider_name": "<bad>"}}}), None),
+    ((502, b"{nope"), None),
+    ((502, []), None),
+])
+def test_the_upstream_provider_is_recorded_for_failed_calls_too(factory, response, name):
+    execution_id = new_attempt(factory)
+    run(factory, Provider(response), execution_id)
+    assert events(factory, execution_id)[-1][1].get("served_provider") == name
+
+
 def test_missing_api_key_keeps_the_adapter_mapping(factory):
     execution_id = new_attempt(factory)
     provider = answering(output())

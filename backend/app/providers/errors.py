@@ -18,6 +18,8 @@ class ProviderError(Exception):
     #: Structured error code (agent_executions.error_code).
     error_code = "PROVIDER_ERROR"
     default_message = "The model provider request failed."
+    #: Upstream provider named in the response, when there was one.
+    served_provider: str | None = None
 
     def __init__(
         self,

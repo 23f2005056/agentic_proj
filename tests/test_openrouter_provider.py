@@ -150,7 +150,9 @@ def test_json_schema_is_transmitted_strictly():
 def test_require_parameters_is_set():
     seen, handler = capture()
     call(make_client(handler))
-    assert seen["json"]["provider"]["require_parameters"] is True
+    # No upstream fallback either; nothing else is sent as a preference.
+    assert seen["json"]["provider"] == {"require_parameters": True, "allow_fallbacks": False}
+    assert "models" not in seen["json"] and "route" not in seen["json"]
 
 
 # 17 model override
