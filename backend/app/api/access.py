@@ -6,7 +6,9 @@ import hmac
 
 from fastapi import Request
 
-from app.api.errors import ApiError
+from app.api.errors import ApiError, not_found
+
+_LOOPBACK = ("127.0.0.1", "::1")
 
 
 async def require_access_code(request: Request) -> None:
@@ -23,3 +25,9 @@ async def require_access_code(request: Request) -> None:
         supplied.encode("latin-1"), expected.get_secret_value().encode("utf-8")
     ):
         raise ApiError(401, "UNAUTHORIZED", "A valid access code is required.")
+
+
+async def require_local_caller(request: Request) -> None:
+    """Answer other computers as if the route did not exist (local execution only)."""
+    if request.client is None or request.client.host not in _LOOPBACK:
+        raise not_found()

@@ -1,7 +1,7 @@
 """The routes that start agent work (API_CONTRACT.md §7.3, §7.7).
 
-``create_app`` registers this router only when it is given a judge stage. No
-real one exists yet, so the deployed application does not serve these routes.
+``create_app`` registers this router only for local execution, or when a test
+gives it a judge stage. In production it is never registered.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from app.db.session import create_session_factory, get_engine
 from app.orchestration.creation import (
     DailyLimitReachedError,
     IdempotencyConflictError,
+    RunAlreadyActiveError,
     charge_sheet_issues,
     create_run,
     is_valid_idempotency_key,
@@ -45,6 +46,13 @@ def _parse_json(body: bytes) -> Any:
         raise validation_error([{"field": "body", "issue": "Must be valid JSON."}]) from None
 
 
+def _already_active(exc: RunAlreadyActiveError) -> ApiError:
+    return ApiError(
+        409, "RUN_ALREADY_ACTIVE", "Another run is in progress. Wait until it has finished.",
+        [{"run_id": str(exc.run_id), "run_status": exc.run_status}],
+    )
+
+
 @run_actions_router.post("/cases/{case_id}/run")
 async def start_run(case_id: str, request: Request) -> JSONResponse:
     if case_id != CASE_ID:
@@ -62,6 +70,8 @@ async def start_run(case_id: str, request: Request) -> JSONResponse:
     if issues:
         raise validation_error(issues)
 
+    orchestrator: Orchestrator = request.app.state.orchestrator
+    await orchestrator.check_allowed()
     try:
         run = await asyncio.to_thread(
             create_run,
@@ -75,6 +85,8 @@ async def start_run(case_id: str, request: Request) -> JSONResponse:
             409, "IDEMPOTENCY_CONFLICT",
             "This idempotency key was already used with a different request.",
         ) from None
+    except RunAlreadyActiveError as exc:
+        raise _already_active(exc) from None
     except DailyLimitReachedError as exc:
         raise ApiError(
             429, "RATE_LIMITED", "The daily run limit has been reached.",
@@ -82,7 +94,6 @@ async def start_run(case_id: str, request: Request) -> JSONResponse:
         ) from None
 
     if run.created:
-        orchestrator: Orchestrator = request.app.state.orchestrator
         try:
             await orchestrator.dispatch_run(run.run_id)
         except DispatchError as exc:
@@ -107,6 +118,7 @@ async def retry_agent(run_id: str, agent_id: str, request: Request) -> JSONRespo
     if body.strip() and _parse_json(body) != {}:
         raise validation_error([{"field": "body", "issue": "Must be empty or {}."}])
     orchestrator: Orchestrator = request.app.state.orchestrator
+    await orchestrator.check_allowed()
     try:
         accepted = await asyncio.to_thread(
             accept_retry,
@@ -123,6 +135,8 @@ async def retry_agent(run_id: str, agent_id: str, request: Request) -> JSONRespo
             409, "RETRY_NOT_ELIGIBLE", "This agent cannot be retried now.",
             [{"reason": exc.reason}],
         ) from None
+    except RunAlreadyActiveError as exc:
+        raise _already_active(exc) from None
 
     execution = {
         "execution_id": str(accepted.execution_id),

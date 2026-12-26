@@ -1,9 +1,9 @@
 import { isJudge, type Agent, type JudgeOutput, type RunDetail } from "../api";
-import { NoResult, resultOf, sideLabel, Status } from "../components";
+import { NoResult, resultOf, sideLabel, Status, type RetryControl } from "../components";
 import { sectionHref } from "../router";
 
 // The verdicts stay separate. Do not count, compare or summarise them here.
-export function JudgmentsView({ detail }: { detail: RunDetail }) {
+export function JudgmentsView({ detail, control }: { detail: RunDetail; control: RetryControl }) {
   return (
     <>
       <p className="lead">
@@ -12,14 +12,18 @@ export function JudgmentsView({ detail }: { detail: RunDetail }) {
       </p>
       <div className="judges">
         {detail.agents.filter(isJudge).map((agent) => (
-          <Judgment key={agent.agent_id} agent={agent} runId={detail.run.run_id} />
+          <Judgment key={agent.agent_id} agent={agent} runId={detail.run.run_id} control={control} />
         ))}
       </div>
     </>
   );
 }
 
-function Judgment({ agent, runId }: { agent: Agent; runId: string }) {
+function Judgment({ agent, runId, control }: {
+  agent: Agent;
+  runId: string;
+  control: RetryControl;
+}) {
   const output = resultOf<JudgeOutput>(agent);
   return (
     <article className="panel judge" aria-label={agent.name}>
@@ -28,7 +32,7 @@ function Judgment({ agent, runId }: { agent: Agent; runId: string }) {
         <p className="quiet">{sideLabel(agent)}</p>
         <Status value={agent.current_status} />
       </header>
-      <NoResult agent={agent} auditHref={sectionHref("audit", runId)} />
+      <NoResult agent={agent} auditHref={sectionHref("audit", runId)} control={control} />
       {output && (
         <>
           <div>

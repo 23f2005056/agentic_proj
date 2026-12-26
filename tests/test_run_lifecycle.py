@@ -233,7 +233,8 @@ def test_a_failing_judge_keeps_the_other_verdicts(factory):
 
 
 def test_executions_share_one_limit_and_wait_as_pending_without_a_session(factory):
-    first, second = new_run(factory), new_run(factory)
+    # Seeded: the application itself refuses a second active run.
+    first, second = new_run(factory), seed_run(factory, "CREATED", {})
     pool = factory.kw["bind"].pool
 
     async def scenario():

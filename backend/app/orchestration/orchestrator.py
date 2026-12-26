@@ -56,8 +56,12 @@ class Orchestrator:
         judge_stage: JudgeStage,
         model_id: str,
         max_concurrent: int | None = None,
+        guard: Callable[[], None] | None = None,
     ) -> None:
-        """``max_concurrent`` overrides the limit; the application never sets it."""
+        """``max_concurrent`` overrides the limit. With 1, agents run in dispatch
+        order (the semaphore is first come, first served), which is registry order.
+        ``guard`` runs before every provider call and raises if this process may not
+        make one; the attempt then fails without a call."""
         limit = MAX_CONCURRENT_EXECUTIONS if max_concurrent is None else max_concurrent
         if limit < 1:  # nothing would ever start
             raise ValueError("max_concurrent must be at least 1.")
@@ -66,8 +70,14 @@ class Orchestrator:
         self.judge_stage = judge_stage
         self.model_id = model_id
         self._semaphore = asyncio.Semaphore(limit)
+        self._guard = guard
         # Strong references: asyncio itself keeps only weak ones.
         self._tasks: set[asyncio.Task[None]] = set()
+
+    async def check_allowed(self) -> None:
+        """Raise if this process may not start agent work."""
+        if self._guard is not None:
+            await asyncio.to_thread(self._guard)
 
     # ---- entry points: call after the creating transaction has committed ----
 
@@ -155,6 +165,7 @@ class Orchestrator:
             # The attempt is still PENDING here and holds no session. The provider
             # timeout starts only once the call itself does.
             async with self._semaphore:
+                await self.check_allowed()
                 await execute(
                     self._session_factory, self._client, execution_id, on_terminal=on_terminal
                 )

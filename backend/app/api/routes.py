@@ -22,19 +22,25 @@ Offset = Annotated[int, Query(ge=0, le=2_147_483_647)]
 
 
 @router.get("/health")
-def health(request: Request) -> dict[str, str]:
+def health(request: Request) -> dict[str, str | bool]:
     """Liveness check (API_CONTRACT.md §7.1).
 
     The service is up whenever this returns. ``database`` is "ok" only if a
     connection was actually made; it is "unavailable" when DATABASE_URL is not
     configured or the database cannot be reached. No secrets, settings or
-    paths are included.
+    paths are included. ``local_execution`` is present, and true, only while
+    this process serves the routes that start agents: never in production.
     """
     try:
         engine = get_engine(request.app)
     except DatabaseNotConfiguredError:
         engine = None
-    return {"status": "ok", "database": "ok" if check_database(engine) else "unavailable"}
+    body: dict[str, str | bool] = {
+        "status": "ok", "database": "ok" if check_database(engine) else "unavailable"
+    }
+    if request.app.state.local_execution:
+        body["local_execution"] = True
+    return body
 
 
 @router.get("/cases/{case_id}")

@@ -31,6 +31,7 @@ export const caseRecord: CaseRecord = {
   title: "The Judgment of Jon Snow",
   allowed_verdicts: ["JUSTIFIED", "NOT JUSTIFIED"],
   central_questions: ["Urgency", "Necessity"],
+  charge_sheet_template: { ...sheet, notes: "" },
   agents: IDENTITIES,
 };
 

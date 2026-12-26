@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     tribunal_daily_run_limit: PositiveInt = 3
     tribunal_agent_timeout_seconds: PositiveInt = 120
 
+    # Serve the routes that start and retry agents. See local_execution_enabled.
+    tribunal_local_execution: bool = False
+
     # JSON list (e.g. ["http://localhost:5173"]) or comma-separated string.
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
 
@@ -81,6 +84,20 @@ class Settings(BaseSettings):
         if self.environment == "production" and "*" in self.cors_origins:
             raise ValueError("CORS_ORIGINS must not contain a wildcard in production")
         return self
+
+    @property
+    def local_execution_enabled(self) -> bool:
+        """Whether this process may start agent work: local development only.
+
+        The flag is not enough. ENVIRONMENT must be set to "development" by name,
+        because that is also its default: a deployment that forgot to set it must
+        not count as local.
+        """
+        return (
+            self.tribunal_local_execution
+            and self.environment == "development"
+            and "environment" in self.model_fields_set
+        )
 
 
 @lru_cache

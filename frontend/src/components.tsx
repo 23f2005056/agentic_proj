@@ -46,7 +46,7 @@ export function Status({ value }: { value: ExecutionStatus | RunStatus }) {
   );
 }
 
-export function Notice({ tone = "info", children }: { tone?: "info" | "warn" | "bad"; children: ReactNode }) {
+export function Notice({ tone = "info", children }: { tone?: "info" | "good" | "warn" | "bad"; children: ReactNode }) {
   return <div className={`notice ${tone}`}>{children}</div>;
 }
 
@@ -130,8 +130,19 @@ export function resultOf<T>(agent: Agent): T | null {
   return latest?.execution_status === "COMPLETED" ? (latest.validated_output as T | null) : null;
 }
 
+/** Retrying one agent by hand. ``busy`` is the agent whose request is being sent. */
+export interface RetryControl {
+  enabled: boolean;
+  busy: string | null;
+  retry: (agentId: string) => void;
+}
+
 /** Explains why an agent has no result. Never shown as an argument or a verdict. */
-export function NoResult({ agent, auditHref }: { agent: Agent; auditHref: string }) {
+export function NoResult({ agent, auditHref, control }: {
+  agent: Agent;
+  auditHref: string;
+  control: RetryControl;
+}) {
   const latest = agent.attempts.at(-1);
   if (agent.current_status === "COMPLETED") return null;
   const stopped = !["PENDING", "RUNNING"].includes(agent.current_status);
@@ -145,7 +156,25 @@ export function NoResult({ agent, auditHref }: { agent: Agent; auditHref: string
           {latest.safe_error_message} <code>{latest.error_code}</code>
         </p>
       )}
-      {agent.retry_eligible && (
+      {agent.retry_eligible && control.enabled && (
+        <>
+          <button
+            type="button"
+            disabled={control.busy !== null}
+            onClick={() => control.retry(agent.agent_id)}
+          >
+            {control.busy === agent.agent_id
+              ? "Sending…"
+              : `${agent.next_attempt_number === 1 ? "Start" : "Retry"} ${agent.name}`}
+          </button>
+          <p>
+            {agent.next_attempt_number === 1
+              ? "This is its first attempt. One retry remains after it."
+              : "This is its second and last attempt in this run."}
+          </p>
+        </>
+      )}
+      {agent.retry_eligible && !control.enabled && (
         <p>
           The backend would accept attempt {agent.next_attempt_number} for this agent, but
           starting agents is switched off in this version.

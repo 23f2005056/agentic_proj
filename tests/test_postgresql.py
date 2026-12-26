@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import event, func, select, text
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.exc import DataError, DBAPIError, IntegrityError
 
 from app.agents.attempts import AttemptResult, finish_attempt
@@ -25,6 +25,7 @@ from app.orchestration import creation
 from app.orchestration.creation import (
     DailyLimitReachedError,
     IdempotencyConflictError,
+    RunAlreadyActiveError,
     create_run,
     normalise_charge_sheet,
 )
@@ -138,8 +139,43 @@ def test_the_migration_matches_the_models(pg_engine):
         assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []
 
 
+def test_concurrent_requests_create_one_active_run(factory):
+    results = race(lambda n: create(factory, f"tab-{n}", limit=100), range(WORKERS))
+    refused = [r for r in results if isinstance(r, RunAlreadyActiveError)]
+    created = [r for r in results if not isinstance(r, Exception)]
+    assert (len(created), len(refused), run_count(factory)) == (1, WORKERS - 1, 1)
+    assert {r.run_id for r in refused} == {created[0].run_id}
+
+
+def test_a_retry_and_a_start_together_make_one_run_active(factory):
+    settled = seed_run(factory, "INCOMPLETE", {**ALL_ADVOCATES, "ADV-01": ["FAILED"]})
+
+    def act(n):
+        if n % 2:
+            return create(factory, limit=100)
+        return accept_retry(
+            factory, settled, "ADV-01", judge_stage=FakeJudgeStage(), model_id=MODEL)
+
+    results = race(act, range(WORKERS))
+    assert sum(not isinstance(r, Exception) for r in results) == 1
+    assert {type(r) for r in results if isinstance(r, Exception)} <= {
+        RunAlreadyActiveError, RetryNotEligibleError}
+
+
 def test_concurrent_requests_never_exceed_the_quota(factory):
-    results = race(lambda _: create(factory), range(WORKERS))
+    def create_and_settle(_):
+        while True:
+            try:
+                run = create(factory)
+            except RunAlreadyActiveError:
+                time.sleep(0.01)
+                continue
+            with factory.begin() as s:
+                s.execute(update(CaseRun).where(CaseRun.id == run.run_id)
+                          .values(run_status="FAILED"))
+            return run
+
+    results = race(create_and_settle, range(WORKERS))
     assert sum(isinstance(r, DailyLimitReachedError) for r in results) == WORKERS - 3
     assert run_count(factory) == 3
 
@@ -160,7 +196,7 @@ def test_concurrent_requests_with_one_key_and_different_bodies_conflict(factory)
 def test_run_creation_waits_for_the_advisory_lock(factory):
     with ThreadPoolExecutor(1) as pool:
         with factory() as holder, holder.begin():
-            creation._lock_run_creation(holder)
+            creation.lock_run_starts(holder)
             pending = pool.submit(create, factory)
             time.sleep(0.5)
             assert not pending.done() and run_count(factory) == 0
@@ -169,7 +205,9 @@ def test_run_creation_waits_for_the_advisory_lock(factory):
 
 def test_a_unique_violation_is_resolved_by_repeating_the_lookup(factory, monkeypatch):
     """Without the advisory lock, the unique constraint is the last safeguard."""
-    monkeypatch.setattr(creation, "_lock_run_creation", lambda session: None)
+    monkeypatch.setattr(creation, "lock_run_starts", lambda session: None)
+    # It relies on that lock too, so it would see the winner's run here.
+    monkeypatch.setattr(creation, "refuse_if_a_run_is_active", lambda session: None)
     results = race(lambda _: create(factory, "same", limit=100), range(WORKERS))
     assert not [r for r in results if isinstance(r, Exception)]
     assert len({r.run_id for r in results}) == 1 and run_count(factory) == 1
@@ -248,6 +286,8 @@ def test_a_real_data_error_is_not_a_setup_failure(factory, failing_judge):
         with factory() as s, s.begin():
             settle(s, run_id, judge_stage=stage, model_id=MODEL)
     assert run_status(factory, run_id) == "ADVOCATES_RUNNING" and events(factory, run_id) == []
+    with factory.begin() as s:  # an active run would refuse the next one
+        s.execute(update(CaseRun).values(run_status="INCOMPLETE"))
 
     run_id = execute_run(factory, FakeClient(), stage)
     assert not any("reason" in e.event_data for e in events(factory, run_id))

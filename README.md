@@ -2,32 +2,37 @@
 
 The Tribunal evaluates a historical decision from the HBO series *Game of Thrones* (case TRB-JS-001, the judgment of Jon Snow) through four advocate agents and three independent judge agents, each issuing a separate reasoned verdict. The human user keeps the final judgment.
 
-**Current stage: the backend, including all four advocates and all three judges, is implemented and tested locally with a mocked provider.** The latest committed checkpoint is e9c040c; the judge milestone is implemented locally and uncommitted. Implemented so far:
+**Current stage: a working local application.** The backend, all four advocates, all three judges and the React frontend are implemented. Starting a run from the frontend is available for local development only, and has been tested only with a mocked provider. Implemented so far:
 
 - A FastAPI backend foundation with configuration and a health-check endpoint.
 - A PostgreSQL database layer (SQLAlchemy models and an Alembic migration).
 - An asynchronous OpenRouter provider adapter (`backend/app/providers/`) for Qwen4 35B A3B (`qwen/qwen4-35b-a3b`). It sends strict JSON Schema structured-output requests, enforces one total request deadline, and does no retries and no model fallback.
 - The advocate-agent layer (`backend/app/agents/`): the four advocate definitions and profiles, prompts (version 1.0.0, frozen by a digest test), structural output validation, and execution of a single attempt with its database record and audit events.
 - The judge agents (`backend/app/agents/judge_*.py`, `backend/app/orchestration/tribunal_judges.py`): three profiles, prompts (version 1.0.0, frozen by a separate digest test) and strict verdict validation. Each judge receives its own system message and the same byte-identical user message with all four advocate arguments, and never another judge's output. Judges run through the same execution code as advocates. Verdicts are never combined.
-- Run orchestration (`backend/app/orchestration/`): run creation with idempotency and the daily limit, four-advocate dispatch under a process-wide limit of four provider executions, settlement, user-initiated retries, and startup reconciliation of interrupted runs.
+- Run orchestration (`backend/app/orchestration/`): run creation with idempotency, one active run at a time and the daily limit, four-advocate dispatch under a process-wide limit on provider executions (four by default, one in local execution), settlement, user-initiated retries, and startup reconciliation of interrupted runs.
 - The read-only API: `GET /api/cases/TRB-JS-001`, `GET /api/runs`, `GET /api/runs/{run_id}` and `GET /api/runs/{run_id}/audit`, with the documented error envelope and access-code check.
+- The React frontend (`frontend/`, see its README): recorded runs, arguments, the three separate judgments and the audit trail and, in local execution, starting a run and retrying an agent.
 
-**The routes that start a run or a retry are intentionally not registered in the deployed app.** They are written and tested, but `create_app` registers them only when it is given a judge stage, and the deployed app is given none until a live provider check has passed and been approved.
+**The routes that start a run or a retry are never registered in production.** They are off by default and can be switched on for local development only: see "Local execution" below.
 
-Tests: the full suite reports 845 passed and none skipped, with warnings treated as errors. 145 of those tests ran against local PostgreSQL 17.12 in a disposable container. Provider tests use mocks, and no test needs credentials or internet access.
+Tests: the full Python suite reports 1259 passed and none skipped, with warnings treated as errors. 257 of those tests ran against local PostgreSQL 17.12 in a disposable container. The frontend has 40 tests. Provider tests use mocks, and no test needs credentials or internet access.
+
+Live verification: on 25 December 2026 a separate script completed one full run of seven real calls, one at a time. The technical execution was accepted, but **the content quality of the agents' output was not accepted as validated**: see `docs/verification/STAGE_B_LIVE_HUMAN_REVIEW.md`.
 
 Not verified:
 
 - **Supabase or production database connectivity.** PostgreSQL behaviour is known only from the local container.
-- **Live OpenRouter requests.** None has been made. It is not known whether the provider accepts the strict output schema.
+- **A real run through the application.** The live calls were made by the verification scripts, not from the frontend.
+- **Concurrent live calls.** The only attempt was partly refused by the provider (HTTP 402).
 - **Deployment.** The application has not been deployed.
 
 Known limitations:
 
 - **Repeated judge START.** If a stored advocate argument is permanently unusable, every manual START of a judge fails without creating an attempt, so the two-attempt limit never applies and the request can be repeated indefinitely. Nothing changes and the advocates' results are kept, but only a new run helps.
+- **Local execution is for this computer only.** The Start and Retry routes answer only loopback addresses (127.0.0.1 and ::1). The feature must never be enabled on a public server, or reached through a proxy or tunnel.
+- **Execution lock connection.** The lock that allows one executing backend per database needs a direct or session-mode PostgreSQL connection. It does not work through a transaction-mode pooler.
+- **Losing that connection.** A provider request already in flight when the lock's connection is lost cannot be cancelled immediately: it ends with its answer or its timeout. If another backend takes the lock meanwhile, one of its calls can overlap that request. No further call is made without the lock.
 - **Retry wording.** DECISIONS ADR-001 ("controlled retry behaviour") and AGENT_PROTOCOL §12.5 ("never retries automatically") are worded differently. This is unresolved and needs a human decision; the code currently makes no automatic retries.
-
-Not implemented: the React frontend. The complete Tribunal application is not yet functional.
 
 Authoritative requirements are in `context/` and `specification/` (start with `specification/API_CONTRACT.md`).
 
@@ -35,6 +40,8 @@ Authoritative requirements are in `context/` and `specification/` (start with `s
 
 - Python 3.12
 - Git
+- Node.js (frontend)
+- Docker (optional: PostgreSQL tests, or a local database)
 
 ## Setup (Windows PowerShell)
 
@@ -64,13 +71,42 @@ or from `backend\`:
 uvicorn app.main:app --reload
 ```
 
-Health check: <http://127.0.0.1:8000/api/health> returns `{"status": "ok", "database": "unavailable"}` while `DATABASE_URL` is not set or the database cannot be reached, and `"database": "ok"` only after a real connection succeeds. The health endpoint works without `DATABASE_URL`.
+### Local execution
+
+Starting a run and retrying an agent are off by default, and work only for a browser on the same computer. **Every agent call is a real, paid request**: seven for a complete run, one at a time.
+
+Create a local database once. Wait a few seconds between the two commands:
+
+```powershell
+docker run -d --name tribunal-local-db -p 127.0.0.1:5433:5432 -e POSTGRES_PASSWORD=local-only -v tribunal-local-data:/var/lib/postgresql/data postgres:17-alpine
+.\.venv\Scripts\alembic.exe -c backend\alembic.ini -x "url=postgresql+psycopg://postgres:local-only@127.0.0.1:5433/postgres" upgrade head
+```
+
+Start the backend. These settings last for this window only and take priority over `.env`, which still supplies `OPENROUTER_API_KEY`:
+
+```powershell
+$env:ENVIRONMENT = "development"
+$env:TRIBUNAL_LOCAL_EXECUTION = "true"
+$env:DATABASE_URL = "postgresql+psycopg://postgres:local-only@127.0.0.1:5433/postgres"
+$env:TRIBUNAL_ACCESS_CODE = "choose-a-code"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend
+```
+
+In a second window, run `npm install` once and then `npm run dev` in `frontend\`, and open <http://localhost:5173>.
+
+- Start the backend without `--reload`: a reload interrupts a run in progress.
+- Only one run can be active. Starting another, or retrying an agent of an older run, is refused with 409 `RUN_ALREADY_ACTIVE` until it has finished.
+- Only one backend can start agents on a database. A second one stops at startup with `ExecutionLockHeldError` and changes nothing. This uses a PostgreSQL session lock, so `DATABASE_URL` must be a direct or session-mode connection, not a transaction-mode pooler.
+- With `ENVIRONMENT=production` the routes are never registered, whatever the flag says. Never set the flag on a server.
+- Do not share either port with other computers, for example with `npm run dev -- --host` or a tunnel: requests that pass through a proxy on this computer can look local. Do not set `FORWARDED_ALLOW_IPS` to `*`.
+
+Health check: <http://127.0.0.1:8000/api/health> returns `{"status": "ok", "database": "unavailable"}` while `DATABASE_URL` is not set or the database cannot be reached, and `"database": "ok"` only after a real connection succeeds. The health endpoint works without `DATABASE_URL`. It adds `"local_execution": true` only while local execution is on.
 
 ## Database
 
 - **Deployment database:** PostgreSQL (intended provider: Supabase), accessed with synchronous SQLAlchemy 2.x and Psycopg 3, with schema managed by Alembic. The design is defined in `specification/API_CONTRACT.md` §15 and has three tables: `case_runs`, `agent_executions` and `audit_events`.
 - **Code:** `backend/app/db/models.py` (models and constraints), `backend/app/db/session.py` (lazy engine and session management), `backend/alembic/versions/0001_initial.py` (initial migration).
-- **Startup:** without `DATABASE_URL` the backend starts and makes no connection. With it, startup first marks runs left unfinished by the previous process as `INTERRUPTED`; if that fails, for example because the migrations have not been applied, startup fails. Migrations are never run automatically. Run a single backend instance only.
+- **Startup:** without `DATABASE_URL` the backend starts and makes no connection. With it, startup first marks runs left unfinished by the previous process as `INTERRUPTED`; if that fails, for example because the migrations have not been applied, startup fails. Migrations are never run automatically.
 - **`DATABASE_URL` format:** `postgresql+psycopg://USER:PASSWORD@HOST:PORT/DBNAME`. Put the real value only in your local `.env` (never commit it). Database operations fail with a clear, credential-free error when it is missing or not a `postgresql+psycopg://` URL.
 
 ### Migrations

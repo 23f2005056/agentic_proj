@@ -67,6 +67,12 @@ footer { color: var(--on-navy-quiet); padding-block: 1.25rem 2.5rem; }
 .button:hover, button:hover:enabled { background: #dfc081; }
 button:disabled { cursor: not-allowed; background: var(--panel-inset); border-color: var(--rule); color: var(--ink-quiet); }
 
+.actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+button.plain { background: transparent; border-color: var(--ink-quiet); color: var(--ink); }
+button.plain:hover:enabled { background: var(--panel-inset); }
+.panel button { justify-self: start; }
+h2:focus { outline: none; }
+
 .panel {
   background: var(--panel); color: var(--ink);
   padding: clamp(1.1rem, 2.5vw, 1.75rem); border-radius: 3px;
@@ -100,6 +106,8 @@ div.prose > p, div.prose li { white-space: pre-line; }
 
 .notice { padding: 0.85rem 1.1rem; border-radius: 3px; border: 1px solid; color: var(--ink); max-width: none; }
 .notice.info { background: #dfe8f3; border-color: #9fb8d6; }
+.notice.good { background: #dcebe2; border-color: #8fbca3; }
+.notice progress { width: 100%; height: 0.6rem; margin-top: 0.6rem; accent-color: var(--link); }
 .notice.warn { background: #f7ecd2; border-color: #d8b56a; }
 .notice.bad { background: #f8e3e0; border-color: #d99a93; }
 [role="status"]:empty, [role="alert"]:empty { display: none; }

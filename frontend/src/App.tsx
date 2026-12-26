@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createApi, loadCase } from "./api";
+import { createApi, loadCase, loadHealth } from "./api";
 import { AccessGate } from "./pages/AccessGate";
 import { About, Home } from "./pages/Home";
 import { RunPage } from "./pages/RunPage";
@@ -34,6 +34,8 @@ export function App() {
     [code],
   );
   const caseRecord = useResource(loadCase);
+  // Off unless the backend says otherwise.
+  const canExecute = useResource(loadHealth).data?.local_execution === true;
 
   const section = "section" in route ? route.section : undefined;
   const runId = route.page === "run" ? route.runId : undefined;
@@ -82,9 +84,18 @@ export function App() {
       />
     );
   } else if (route.page === "runs") {
-    page = <RunsPage api={api} section={route.section} caseRecord={caseRecord} />;
+    page = (
+      <RunsPage
+        api={api} section={route.section} caseRecord={caseRecord} canExecute={canExecute}
+      />
+    );
   } else {
-    page = <RunPage key={route.runId} api={api} runId={route.runId} section={route.section} />;
+    page = (
+      <RunPage
+        key={route.runId}
+        api={api} runId={route.runId} section={route.section} canExecute={canExecute}
+      />
+    );
   }
 
   return (

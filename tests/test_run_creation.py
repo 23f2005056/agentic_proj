@@ -11,6 +11,7 @@ from app.db.session import create_session_factory
 from app.orchestration.creation import (
     DailyLimitReachedError,
     IdempotencyConflictError,
+    RunAlreadyActiveError,
     charge_sheet_issues,
     compute_request_hash,
     create_run,
@@ -30,6 +31,12 @@ def create(factory, key=None, limit=3, **extra):
     return create_run(
         factory, normalise_charge_sheet({**SHEET, **extra}), idempotency_key=key,
         daily_limit=limit)
+
+
+def finish(factory, status="FAILED"):
+    with factory.begin() as s:
+        done = datetime.now(timezone.utc) if status == "COMPLETED" else None
+        s.execute(update(CaseRun).values(run_status=status, completed_at=done))
 
 
 def count(factory, model=CaseRun):
@@ -104,7 +111,9 @@ def test_replay_returns_the_current_state_even_when_the_quota_is_used(factory):
 
 def test_quota_counts_todays_runs_whatever_became_of_them(factory):
     run = create(factory, limit=2)
+    finish(factory)
     create(factory, limit=2)
+    finish(factory, "COMPLETED")
     with pytest.raises(DailyLimitReachedError) as error:
         create(factory, "unused", limit=2)
     midnight = error.value.reset_at
@@ -119,3 +128,25 @@ def test_quota_counts_todays_runs_whatever_became_of_them(factory):
         s.execute(update(CaseRun).where(CaseRun.id == run.run_id)
                   .values(created_at=midnight - timedelta(days=1, seconds=1)))
     assert create(factory, "unused", limit=2).created
+
+
+@pytest.mark.parametrize("status", ["CREATED", "ADVOCATES_RUNNING", "JUDGES_RUNNING"])
+def test_an_active_run_refuses_another_but_not_its_own_replay(factory, status):
+    first = create(factory, "k", limit=1)
+    finish(factory, status)
+    for key in (None, "other"):
+        with pytest.raises(RunAlreadyActiveError) as error:  # not the used quota
+            create(factory, key, limit=1)
+        assert (error.value.run_id, error.value.run_status) == (first.run_id, status)
+    replay = create(factory, "k", limit=1)
+    assert (replay.run_id, replay.run_status, replay.created) == (first.run_id, status, False)
+    with pytest.raises(IdempotencyConflictError):
+        create(factory, "k", limit=1, notes="changed")
+    assert count(factory) == count(factory, AuditEvent) == 1
+
+
+@pytest.mark.parametrize("status", ["COMPLETED", "FAILED", "INCOMPLETE", "INTERRUPTED"])
+def test_a_settled_run_does_not_block_a_new_one(factory, status):
+    create(factory, "k")
+    finish(factory, status)
+    assert create(factory, "other").created

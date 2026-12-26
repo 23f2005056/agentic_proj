@@ -26,7 +26,7 @@ A web app in which four advocate LLM agents (two defence, two prosecution) argue
 - There is never a combined, majority, averaged or winning verdict, in code, API or UI.
 
 ## 5. Approved stack
-React, Vite, TypeScript (frontend, not started); FastAPI, Python 3.12 (backend); OpenRouter with model `qwen/qwen4-35b-a3b` (Qwen4 35B A3B); PostgreSQL (Supabase) with synchronous SQLAlchemy, the Psycopg driver and Alembic; Render hosting. Installed versions are SQLAlchemy 2.x and Psycopg 3 (an implementation detail, not in the specs). Do not add or swap major technologies without approval.
+React, Vite, TypeScript (frontend); FastAPI, Python 3.12 (backend); OpenRouter with model `qwen/qwen4-35b-a3b` (Qwen4 35B A3B); PostgreSQL (Supabase) with synchronous SQLAlchemy, the Psycopg driver and Alembic; Render hosting. Installed versions are SQLAlchemy 2.x and Psycopg 3 (an implementation detail, not in the specs). Do not add or swap major technologies without approval.
 
 ## 6. Runs, attempts, failures
 - Run statuses: CREATED, ADVOCATES_RUNNING, JUDGES_RUNNING, COMPLETED, INCOMPLETE, FAILED, INTERRUPTED. INCOMPLETE and INTERRUPTED are settled but resumable; COMPLETED and FAILED are final; FAILED is for unrecoverable setup or dispatch failure only.
@@ -43,7 +43,7 @@ React, Vite, TypeScript (frontend, not started); FastAPI, Python 3.12 (backend);
 
 ### Retry eligibility (API_CONTRACT section 10)
 - Retryable latest-attempt statuses: FAILED, TIMED_OUT, INVALID_OUTPUT. A COMPLETED attempt is never retried.
-- Accepted only while the run is INCOMPLETE or INTERRUPTED, and fewer than two attempts used.
+- Accepted only while the run is INCOMPLETE or INTERRUPTED, fewer than two attempts used, and no other run is active.
 - Advocates are locked once any judge attempt exists (a new run is required). Judges need four COMPLETED advocate attempts.
 - Advocate failure blocks judge execution. A judge failure never erases other judges' successful results.
 - An agent with no attempt record is started as attempt 1 (START); a START does not consume the retry.
@@ -57,7 +57,7 @@ Runs before the backend accepts requests. It handles runs in CREATED, ADVOCATES_
 - No live OpenRouter calls and no Supabase or cloud connections unless the human separately authorises them.
 - **Access code:** `TRIBUNAL_ACCESS_CODE`, sent in the `X-Tribunal-Access-Code` header. Compare in constant time; check it first, before any other request processing (HTTP 401). Never log, store, audit or return it. The frontend keeps it in memory only.
 - **Daily limit:** at most three new runs per UTC day (`TRIBUNAL_DAILY_RUN_LIMIT`, default 3), HTTP 429, enforced atomically in PostgreSQL with `pg_advisory_xact_lock`. Retries do not count.
-- **Run creation order:** access code, then body validation, then `Idempotency-Key` lookup, then daily quota, then run creation. The same key with the same body returns the existing run (HTTP 200, no quota used); the same key with a different body returns 409 `IDEMPOTENCY_CONFLICT`.
+- **Run creation order:** access code, then body validation, then `Idempotency-Key` lookup, then the active-run check (409 `RUN_ALREADY_ACTIVE`), then daily quota, then run creation. The same key with the same body returns the existing run (HTTP 200, no quota used); the same key with a different body returns 409 `IDEMPOTENCY_CONFLICT`.
 - **Canonical charge sheet:** `case_id`, `defendant`, `deceased`, `decision`, `question` and `evidence_boundary` are immutable server-side values. Submitted values must match exactly, or HTTP 422.
 - **`notes`:** untrusted, audit-only, retained permanently. Never include notes in any agent input. They are readable by every holder of the shared access code (so the UI warns users not to enter sensitive information).
 - Audit records must let the exact agent input and output be reconstructed (ADR-011). `raw_output` is stored but never returned by any API endpoint.
@@ -78,7 +78,7 @@ Runs before the backend accepts requests. It handles runs in CREATED, ADVOCATES_
 Plan, implement, verify, then stop for human review before the next major task.
 
 ## Current project progress
-Latest code checkpoint: d67dec5. Latest commit: c909eea, documentation only (HEAD and origin/main when last checked). Committed on main:
+Commits on main before the local execution work described below:
 - 4d6b96e: Milestone 1 documentation.
 - bf2d18c: FastAPI backend foundation.
 - 0785291, fc2f5c5: CLAUDE.md created, then aligned with the specifications.
@@ -94,16 +94,27 @@ Latest code checkpoint: d67dec5. Latest commit: c909eea, documentation only (HEA
 - 216b8e2: Stage B seven-agent live verification script (backend/scripts/verify_live_tribunal.py) and its mocked tests.
 - d67dec5: sequential Stage B harness: one call at a time, and no provider-written error text in the exported evidence.
 - c909eea: CLAUDE.md updated after the incomplete Stage B run.
+- 70426b8: Stage B human review report, and CLAUDE.md updated after the completed run.
+- aea5ae7: read-only React frontend (frontend/).
 
 Both prompt sets are frozen at version 1.0.0. Any wording change needs human review, a new version and an appended digest; never replace an existing digest.
 - Advocates: PROMPT_VERSION, tests/test_advocate_prompts.py, sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7
 - Judges: JUDGE_PROMPT_VERSION, tests/test_judge_prompts.py, sha256:46a2f52d808b01e733b16990cbf5e6060d1c61e4dc48f76aebbca1b99d0ff884
 
-**Current milestone: live provider verification (ADR-007).**
+**Current milestone: local execution, implemented and awaiting human review.** Approved for LOCAL DEVELOPMENT ONLY: starting a run and retrying an agent from the frontend. Tested with mocked providers only; no real run has been started through the application.
+- `Settings.local_execution_enabled` (backend/app/config.py) needs `TRIBUNAL_LOCAL_EXECUTION=true` and `ENVIRONMENT=development` set by name, because development is also the default. Production never registers the two POST routes, whatever the flag or a supplied judge stage says.
+- In local execution the access code is checked first (401), then the caller: any address other than 127.0.0.1 or ::1 gets 404 (`require_local_caller`). A proxy on the same computer that sends no `X-Forwarded-For` looks local, and so does everyone if uvicorn trusts forwarded headers from any address.
+- `LOCAL_MAX_CONCURRENT = 1` (backend/app/main.py): one provider call at a time in the process, across all runs and retries, in the order ADV-01 to ADV-04, then JUD-01 to JUD-03. A failed advocate does not stop the other advocates.
+- `GET /api/health` adds `"local_execution": true` only while it is on. The frontend shows Start and Retry only then.
+- Differences from the specifications, awaiting a human decision: they describe concurrent execution within a bound, and API_CONTRACT section 7.1 does not list the health field.
+- **One active run** (API_CONTRACT section 5): a start, and also a retry, is refused with 409 `RUN_ALREADY_ACTIVE` while another run is CREATED, ADVOCATES_RUNNING or JUDGES_RUNNING. The check runs under the run-creation advisory lock (`lock_run_starts`), which must be taken before any row lock.
+- **One executing backend per database** (API_CONTRACT section 11.3, backend/app/db/execution_lock.py): a session-level advisory lock, taken before reconciliation and held until shutdown. A second executing backend fails to start and changes nothing; a read-only backend skips reconciliation while the lock is held. The lock is checked before every start, retry and provider call.
+
+**Live provider verification (ADR-007), completed:**
 - Stage A passed on 25 December 2026: three successful real judge calls, using hand-written sample arguments. It does not show that live advocates or a full seven-agent run work.
 - Stage B is a full seven-agent live run. The first live execution (25 December 2026, concurrent) ended INCOMPLETE: ADV-02 and ADV-04 succeeded, ADV-01 and ADV-03 received HTTP 402, and no judge started. Nothing was retried.
 - Root cause: the advocates were called concurrently, and OpenRouter reserves credit for requests in flight, so it rejected two of them as exceeding the available credits.
-- The Stage B script therefore calls one agent at a time (`MAX_CONCURRENT = 1`, passed to the orchestrator as `max_concurrent`). The application passes nothing and keeps its limit of four, so a sequential run does not show that concurrent live calls work.
+- The Stage B script therefore calls one agent at a time (`MAX_CONCURRENT = 1`, passed to the orchestrator as `max_concurrent`). Local execution also uses one. A sequential run does not show that concurrent live calls work.
 - The latest dry run passed: seven mocked calls, no live calls. The script runs in dry-run mode by default and needs Docker.
 - **The fresh sequential Stage B run completed on 25 December 2026** (run `ff607469-4ca4-41fc-aea5-0d06e934f727`): 7 of 7 calls returned HTTP 200, and all four advocates and three judges completed, with a maximum concurrency of one. Total reported cost: $0.01244476. The incomplete run was not resumed; there is no recovery mode.
 - **Reviewer's decision** (docs/verification/STAGE_B_LIVE_HUMAN_REVIEW.md): technical execution is ACCEPTED. Substantive content quality is **NOT ACCEPTED AS VALIDATED**: material factual, chronology and structural defects remain, and the automated checks detected none of them.
@@ -118,7 +129,7 @@ Judge agents (complete):
 - A stored advocate argument that fails validation, or a missing judge profile, is a `JudgeSetupError`.
 
 Human-approved orchestration decisions:
-- One process-wide semaphore of four provider executions. Only the Stage B script overrides it, with one.
+- One process-wide semaphore of four provider executions by default. The Stage B script and local execution override it with one.
 - An unset access code means 401 for every protected request.
 - Missing and null notes are equal for idempotency; "" is distinct.
 - With DATABASE_URL set, a failed reconciliation sweep stops startup; without it, the sweep is skipped.
@@ -128,24 +139,31 @@ Human-approved orchestration decisions:
 - Judge-stage setup failure: savepoint rollback, advocates stay COMPLETED, run INCOMPLETE with SETUP_FAILED (API_CONTRACT section 8.2). Only `JudgeSetupError` counts as a setup failure; every other exception, including any database error, propagates and follows API_CONTRACT section 8.3. Its log line names the run, the judge and a fixed category, never argument text.
 
 Tests:
-- Full suite: 1203 passed, no failures, none skipped, warnings treated as errors. Provider tests use mocks.
+- Python suite without the untracked tests/test_chronology.py: 1259 passed, no failures, none skipped, warnings treated as errors. Provider tests use mocks. That file adds 518 tests, so a full local run reports 1777.
+- Local execution: 32 of those tests (tests/test_local_execution.py), and 8 for the execution lock (tests/test_execution_lock.py, PostgreSQL only).
+- Frontend: 40 tests (`npm test` in frontend/). `npm run build` also checks the types.
 - tests/conftest.py shuts out the developer's `.env` file and environment before any test module is imported. Keep it that way; the application itself still reads `.env`.
 - Stage B: 278 of those tests are specific to the Stage B script.
-- PostgreSQL: 231 of those tests ran against local PostgreSQL 17.12 (disposable Docker container). They skip when `docker` is unavailable or not on PATH, and the run still succeeds, so always check for zero skipped.
+- PostgreSQL: 257 of those tests ran against local PostgreSQL 17.12 (disposable Docker container). They skip when `docker` is unavailable or not on PATH, and the run still succeeds, so always check for zero skipped.
 - The run row lock must be taken before an attempt's result is written; taking it later deadlocks. The `finishing_together` tests fail if the locks are removed.
 
 Known limitations:
 - Repeated manual START (J6): if a stored advocate argument is permanently unusable, every START of a judge fails with HTTP 500. No attempt is created, so the two-attempt limit never applies and the request can be repeated indefinitely. State is unchanged and the advocates' results are kept; only a new run helps. No policy has been decided.
+- Local execution is loopback-only and must never be enabled on a public server.
+- The execution lock needs a direct or session-mode PostgreSQL connection, not a transaction-mode pooler.
+- A provider request already in flight when the lock's connection is lost cannot be cancelled immediately; it ends with its answer or its timeout. If another backend takes the lock meanwhile, one of its calls can overlap that request. No further call is made without the lock.
 - An unexpected error while judge attempts are created ends the last advocate as INTERNAL_ERROR and its result is lost (API_CONTRACT section 8.3).
 
 The only live OpenRouter calls made are the three of Stage A, the four of the incomplete Stage B run and the seven of the sequential Stage B run. No deployment has been made. Not verified: the factual quality of agent output; that concurrent live calls work (the only concurrent attempt was partly refused); Supabase or production database connectivity; deployment.
 
-Not implemented: React frontend.
+Not implemented in the frontend: the notes field.
 
-Intentionally not registered: the POST run and retry routes. Their handlers are tested, but `create_app` registers them only when given a judge stage, and the deployed `app` passes none. Do not register them until the live provider check has passed and the human has approved it (both need separate authorisation). Stage A, both Stage B runs and the acceptance of the technical execution are not that approval.
+Chronology: backend/app/agents/chronology.py and tests/test_chronology.py are untracked and not connected to any agent. Do not integrate or expand them without approval.
+
+Routes that start agent work (POST run and retry): registered only for local execution, as above, or when a test gives `create_app` a judge stage. Do not enable them in production or on any server: that needs separate human approval. Approval of local execution is not approval of a real run.
 
 Preserved live evidence, outside the repository. Do not delete or change either folder:
 - Sequential Stage B run (completed): `C:\Users\DELL\Documents\Tribunal-Stage-B-Sequential`. The report lists the SHA-256 hashes of its 12 files.
 - Earlier concurrent Stage B run (incomplete): `C:\Users\DELL\Documents\Tribunal-Stage-B-20261225`.
 
-Next: a human decision on the corrective work recommended in the Stage B report.
+Next: human review of local execution and an explicit approval, before any real run through the application. The corrective work recommended in the Stage B report also awaits a decision.

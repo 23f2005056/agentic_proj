@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.agents.attempts import add_execution_event, create_first_attempt, create_retry_attempt
 from app.agents.registry import AGENT_ROLE, JUDGE_IDS
+from app.orchestration.creation import lock_run_starts, refuse_if_a_run_is_active
 from app.orchestration.judge_stage import JudgeStage
 from app.orchestration.lifecycle import (
     add_run_event,
@@ -52,9 +53,11 @@ def accept_retry(
     """Check eligibility and create the attempt in one transaction.
 
     The caller dispatches the returned attempt after this commits. The daily
-    quota is not involved.
+    quota is not involved. An eligible request is still refused, with
+    RunAlreadyActiveError, while another run is active.
     """
     with session_factory() as session, session.begin():
+        lock_run_starts(session)
         run = lock_run(session, run_id)
         if run is None or agent_id not in AGENT_ROLE:
             raise RetryTargetNotFoundError
@@ -62,6 +65,7 @@ def accept_retry(
         reason = retry_refusal(run.run_status, agent_id, latest)
         if reason is not None:
             raise RetryNotEligibleError(reason)
+        refuse_if_a_run_is_active(session)  # this run is settled, so it is another one
 
         is_judge = agent_id in JUDGE_IDS
         previous = latest.get(agent_id)

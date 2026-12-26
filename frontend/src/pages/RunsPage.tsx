@@ -1,8 +1,9 @@
 import { useCallback, useState } from "react";
-import type { Api, CaseRecord } from "../api";
+import { isRunning, type Api, type CaseRecord, type RunList } from "../api";
 import { ChargeSheetPanel, formatTime, LoadState, Notice, Status } from "../components";
 import { sectionHref, type Section } from "../router";
 import { useResource, type Resource } from "../useResource";
+import { StartPanel } from "./StartPanel";
 
 const PAGE = 20;
 const HEADINGS: Record<Section, string> = {
@@ -12,14 +13,18 @@ const HEADINGS: Record<Section, string> = {
   audit: "Audit trail: choose a run",
 };
 
-export function RunsPage({ api, section, caseRecord }: {
+const shouldPoll = (list: RunList) => list.runs.some((run) => isRunning(run.run_status));
+
+export function RunsPage({ api, section, caseRecord, canExecute }: {
   api: Api;
   section: Section;
   caseRecord: Resource<CaseRecord>;
+  canExecute: boolean;
 }) {
   const [offset, setOffset] = useState(0);
   const runs = useResource(
     useCallback((signal: AbortSignal) => api.listRuns(PAGE, offset, signal), [api, offset]),
+    shouldPoll,
   );
   const list = runs.data;
 
@@ -35,10 +40,16 @@ export function RunsPage({ api, section, caseRecord }: {
               verdicts={caseRecord.data.allowed_verdicts}
             />
           )}
-          <Notice>
-            <strong>Starting a new run is switched off in this version.</strong> You can open
-            any recorded run below.
-          </Notice>
+          {!canExecute && (
+            <Notice>
+              <strong>Starting a new run is switched off in this version.</strong> You can open
+              any recorded run below.
+            </Notice>
+          )}
+          {/* The newest runs are on the first page, so a run in progress is seen there. */}
+          {canExecute && caseRecord.data && offset === 0 && (
+            <StartPanel api={api} caseRecord={caseRecord.data} runs={list?.runs ?? null} />
+          )}
         </>
       )}
       <section className="panel" aria-labelledby="runs">

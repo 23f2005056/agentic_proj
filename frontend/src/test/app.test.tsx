@@ -5,12 +5,23 @@ import { App } from "../App";
 import type { RunDetail } from "../api";
 import { auditOf, caseRecord, CODE, IDENTITIES, RUN_ID, runDetail } from "./fixtures";
 
-interface Call { method: string; url: string; code: string | undefined }
+interface Call {
+  method: string;
+  url: string;
+  code: string | undefined;
+  key?: string;
+  body?: unknown;
+}
 
 let calls: Call[];
 let detail: RunDetail;
 /** Set to override the answer to every protected request. */
 let override: (() => Response) | null;
+/** What the health endpoint adds: only a local backend reports local execution. */
+let health: object;
+/** The answer to a POST. The backend serves none unless a test sets this. */
+let onPost: ((url: string) => Response | Promise<Response>) | null;
+const posts = () => calls.filter((call) => call.method === "POST");
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const refuse = (status: number, code: string, message: string) => () =>
@@ -20,12 +31,24 @@ beforeEach(() => {
   calls = [];
   detail = runDetail();
   override = null;
+  health = {};
+  onPost = null;
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
-    const code = (init.headers as Record<string, string>)["X-Tribunal-Access-Code"];
-    calls.push({ method: init.method ?? "GET", url, code });
+    const headers = init.headers as Record<string, string>;
+    const code = headers["X-Tribunal-Access-Code"];
+    calls.push({
+      method: init.method ?? "GET", url, code, key: headers["Idempotency-Key"],
+      body: init.body ? JSON.parse(init.body as string) : undefined,
+    });
+    if (url === "/api/health") return json({ status: "ok", database: "ok", ...health });
     if (url === "/api/cases/TRB-JS-001") return json(caseRecord);
     if (override) return override();
     if (code !== CODE) return refuse(401, "UNAUTHORIZED", "A valid access code is required.")();
+    if (init.method === "POST") {
+      return onPost
+        ? onPost(url)
+        : refuse(404, "NOT_FOUND", "The requested resource was not found.")();
+    }
     if (url.startsWith("/api/runs?")) {
       const { charge_sheet: _s, retryable_agent_ids: _r, ...run } = detail.run;
       return json({
@@ -296,4 +319,191 @@ test("a server error is reported and not repeated", async () => {
   const before = runRequests();
   await advance(60_000);
   expect(runRequests()).toBe(before);
+});
+
+// ---- local execution: start ----
+
+const started = () => json({ run_id: RUN_ID, run_status: "CREATED" }, 202);
+
+async function openStart() {
+  health = { local_execution: true };
+  window.location.hash = "#/tribunal";
+  render(<App />);
+  await enterCode();
+  const button = await screen.findByRole("button", { name: "Start Tribunal" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  return screen.getByRole("button", { name: "Start all seven agents" });
+}
+
+test("without local execution nothing can be started or retried", async () => {
+  detail = runDetail("INCOMPLETE", { "JUD-02": ["FAILED"] }, ["JUD-02"]);
+  window.location.hash = "#/tribunal";
+  render(<App />);
+  await enterCode();
+  await screen.findByText(/Starting a new run is switched off/);
+  expect(screen.queryByRole("button", { name: /Start/ })).not.toBeInTheDocument();
+  await userEvent.click(await screen.findByRole("link", { name: "2026-01-02 03:04:05 UTC" }));
+  await screen.findByRole("button", { name: "Refresh results" });
+  expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
+});
+
+test("starting asks first, names the seven agents in order, and can be cancelled", async () => {
+  await openStart();
+  const panel = within(screen.getByRole("region", { name: "Run all seven agents?" }));
+  expect(panel.getAllByRole("listitem").map((item) => item.textContent?.split(",")[0])).toEqual(
+    IDENTITIES.map((agent) => agent.name));
+  await userEvent.click(panel.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByRole("button", { name: "Start Tribunal" })).toBeInTheDocument();
+  expect(posts()).toHaveLength(0);
+});
+
+test("a confirmed start sends the official charge sheet once and opens the run", async () => {
+  const button = await openStart();
+  detail = runDetail("ADVOCATES_RUNNING", {
+    "ADV-01": ["RUNNING"], "ADV-02": ["PENDING"], "ADV-03": ["PENDING"], "ADV-04": ["PENDING"],
+    "JUD-01": [], "JUD-02": [], "JUD-03": [],
+  });
+  let answer!: (response: Response) => void;
+  onPost = () => new Promise((resolve) => { answer = resolve; });
+  await userEvent.dblClick(button);
+  expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled();
+  answer(started());
+  await screen.findByRole("heading", { level: 1, name: "Proceedings" });
+  expect(await screen.findByText("Working now: Jon Snow.")).toBeInTheDocument();
+  expect(posts()).toEqual([{
+    method: "POST", url: "/api/cases/TRB-JS-001/run", code: CODE,
+    key: expect.stringMatching(/^[0-9a-f-]{36}$/), body: caseRecord.charge_sheet_template,
+  }]);
+});
+
+test("after an unanswered start, pressing again reuses the same key", async () => {
+  const button = await openStart();
+  onPost = () => { throw new TypeError("Failed to fetch"); };
+  await userEvent.click(button);
+  expect(await screen.findByText(/it cannot create a second run/)).toBeInTheDocument();
+  onPost = started;
+  await userEvent.click(screen.getByRole("button", { name: "Start all seven agents" }));
+  await screen.findByRole("heading", { level: 1, name: "Proceedings" });
+  expect(posts()).toHaveLength(2);
+  expect(posts()[0]!.key).toBe(posts()[1]!.key);
+});
+
+test("the daily limit is explained with its reset time", async () => {
+  const button = await openStart();
+  onPost = () => json({ error: {
+    code: "RATE_LIMITED", message: "The daily run limit has been reached.",
+    details: [{ limit: 3, reset_at: "2026-01-03T00:00:00Z" }],
+  } }, 429);
+  await userEvent.click(button);
+  expect(await screen.findByText(/daily limit of 3 runs.*2026-01-03 00:00:00 UTC/)).toBeInTheDocument();
+});
+
+test("a run that could not be dispatched is opened and shown as failed", async () => {
+  const button = await openStart();
+  detail = runDetail("FAILED", Object.fromEntries(IDENTITIES.map((a) => [a.agent_id, []])));
+  onPost = () => json({ error: {
+    code: "INTERNAL_ERROR", message: "An unexpected error occurred.",
+    details: [{ run_id: RUN_ID, run_status: "FAILED" }],
+  } }, 500);
+  await userEvent.click(button);
+  expect(await screen.findByText(/could not be set up/)).toBeInTheDocument();
+});
+
+test("a second run cannot be started while one is in progress", async () => {
+  health = { local_execution: true };
+  detail = runDetail("ADVOCATES_RUNNING", { "ADV-04": ["RUNNING"] });
+  window.location.hash = "#/tribunal";
+  render(<App />);
+  await enterCode();
+  expect(await screen.findByText(/A run is already in progress/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Start Tribunal" })).toBeDisabled();
+});
+
+// ---- local execution: progress and retry ----
+
+test("progress names the current agent, moves on and ends in success", async () => {
+  detail = runDetail("JUDGES_RUNNING", {
+    "JUD-01": ["RUNNING"], "JUD-02": ["PENDING"], "JUD-03": ["PENDING"] });
+  await openWithFakeTimers("tribunal");
+  expect(screen.getByText("Working now: Judge A.")).toBeInTheDocument();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "4");
+  detail = runDetail("JUDGES_RUNNING", { "JUD-02": ["RUNNING"], "JUD-03": ["PENDING"] });
+  await advance(2_500);
+  expect(screen.getByText("Working now: Judge B.")).toBeInTheDocument();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "5");
+  detail = runDetail();
+  await advance(2_500);
+  expect(screen.getByText("All seven agents have finished.")).toBeInTheDocument();
+  expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+});
+
+test("only an eligible agent can be retried, once per click, and the run is followed", async () => {
+  health = { local_execution: true };
+  detail = runDetail("INCOMPLETE", {
+    "JUD-02": ["FAILED"], "JUD-03": ["FAILED", "TIMED_OUT"] }, ["JUD-02"]);
+  await open("judgments", "Three separate judgments");
+  const button = await screen.findByRole("button", { name: "Retry Judge B" });
+  expect(screen.getAllByRole("button", { name: /^(Retry|Start)/ })).toHaveLength(1);
+  expect(card("Judge B").getByText(/second and last attempt/)).toBeInTheDocument();
+  let answer!: (response: Response) => void;
+  onPost = () => new Promise((resolve) => { answer = resolve; });
+  await userEvent.dblClick(button);
+  expect(screen.getByRole("button", { name: "Sending…" })).toBeDisabled();
+  detail = runDetail("JUDGES_RUNNING", {
+    "JUD-02": ["FAILED", "RUNNING"], "JUD-03": ["FAILED", "TIMED_OUT"] });
+  answer(json({}, 202));
+  expect(await screen.findByText("Working now: Judge B.")).toBeInTheDocument();
+  expect(posts().map((call) => [call.url, call.body])).toEqual([
+    [`/api/runs/${RUN_ID}/retry/JUD-02`, {}]]);
+});
+
+test("an agent that never started is offered a start", async () => {
+  health = { local_execution: true };
+  detail = runDetail("INTERRUPTED", { "JUD-03": [] }, ["JUD-03"]);
+  await open("tribunal", "Proceedings");
+  expect(await screen.findByRole("button", { name: "Start Judge C" })).toBeInTheDocument();
+});
+
+test.each([
+  ["refused", refuse(409, "RETRY_NOT_ELIGIBLE", "This agent cannot be retried now."), /cannot be retried now/],
+  ["unanswered", () => { throw new TypeError("Failed to fetch"); }, /did not answer/],
+  ["failed", refuse(500, "INTERNAL_ERROR", "An unexpected error occurred."), /could not be started/],
+] as const)("a retry that is %s is explained and the run is loaded again", async (_name, answer, text) => {
+  health = { local_execution: true };
+  detail = runDetail("INCOMPLETE", { "ADV-01": ["FAILED"] }, ["ADV-01"]);
+  await open("arguments", "Advocate arguments");
+  const button = await screen.findByRole("button", { name: "Retry Jon Snow" });
+  const before = runRequests();
+  onPost = answer as () => Response;
+  await userEvent.click(button);
+  expect(await screen.findByText(text)).toBeInTheDocument();
+  await waitFor(() => expect(runRequests()).toBe(before + 1));
+  expect(posts()).toHaveLength(1); // never repeated by itself
+});
+
+const OTHER_RUN = "99999999-9999-4999-8999-999999999999";
+const alreadyActive = () => json({ error: {
+  code: "RUN_ALREADY_ACTIVE", message: "Another run is in progress. Wait until it has finished.",
+  details: [{ run_id: OTHER_RUN, run_status: "ADVOCATES_RUNNING" }],
+} }, 409);
+
+test("a start refused because of another tab's run links to that run", async () => {
+  const button = await openStart();
+  onPost = alreadyActive;
+  await userEvent.click(button);
+  expect(await screen.findByText(/Another run is already in progress/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Follow it" })).toHaveAttribute(
+    "href", expect.stringContaining(OTHER_RUN));
+  expect(window.location.hash).toBe("#/tribunal"); // not taken there unasked
+  expect(posts()).toHaveLength(1);
+});
+
+test("a retry refused because of another run says so", async () => {
+  health = { local_execution: true };
+  detail = runDetail("INCOMPLETE", { "ADV-01": ["FAILED"] }, ["ADV-01"]);
+  await open("arguments", "Advocate arguments");
+  onPost = alreadyActive;
+  await userEvent.click(await screen.findByRole("button", { name: "Retry Jon Snow" }));
+  expect(await screen.findByText(/Another run is in progress/)).toBeInTheDocument();
 });

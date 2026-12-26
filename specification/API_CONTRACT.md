@@ -104,22 +104,24 @@ Processing order for this endpoint:
 1. Validate the access code (401).
 2. Validate the request body, including canonical charge-sheet integrity and the `Idempotency-Key` format (422).
 3. Check for an existing `Idempotency-Key` **before** the daily quota is evaluated.
-4. Enforce the daily run limit atomically (429).
-5. Create the run.
+4. Refuse the request while another run is active (409 `RUN_ALREADY_ACTIVE`).
+5. Enforce the daily run limit atomically (429).
+6. Create the run.
 
 Behaviour:
 
-- No key supplied: every accepted request creates a new run (subject to the daily limit).
+- **One active run:** a run is active while its `run_status` is `CREATED`, `ADVOCATES_RUNNING` or `JUDGES_RUNNING`. At most one run is active at a time. A run that is `COMPLETED`, `FAILED`, `INCOMPLETE` or `INTERRUPTED` never blocks a new one.
+- No key supplied: every accepted request creates a new run (subject to the active-run check and the daily limit).
 - Key supplied and a run with that key already exists:
-  - Same request body (equal `request_hash`, §15.1): HTTP 200 with the existing run's **current** state, in the same shape as run creation. No run is created and no quota slot is consumed. The daily quota is not even evaluated, so a replay succeeds when the day's limit has already been reached.
+  - Same request body (equal `request_hash`, §15.1): HTTP 200 with the existing run's **current** state, in the same shape as run creation. No run is created and no quota slot is consumed. Neither the active-run check nor the daily quota is evaluated, so a replay succeeds while that run is active and when the day's limit has already been reached.
   - Different request body: HTTP 409 with error code `IDEMPOTENCY_CONFLICT`. No run is created and no quota is consumed.
-- Key supplied and not yet used: the request proceeds to the quota check. A key is stored only when a run is actually created, so a request that failed validation or hit the limit may be retried later with the same key.
+- Key supplied and not yet used: the request proceeds to the active-run and quota checks. A key is stored only when a run is actually created, so a request that failed validation, met an active run or hit the limit may be retried later with the same key.
 - `request_hash` is the SHA-256 of the canonical JSON serialisation of the validated request body (sorted keys, UTF-8, no insignificant whitespace). It includes `notes`.
 - Keys are stored in `case_runs.idempotency_key` (unique, nullable) and are scoped to run creation for the deployment. Keys never expire while the run exists.
 
 ### 5.2 Run-creation transaction and concurrency
 
-Steps 3–5 above execute in **one PostgreSQL transaction** (READ COMMITTED) so concurrent requests cannot exceed the limit or create duplicates:
+Steps 3–6 above execute in **one PostgreSQL transaction** (READ COMMITTED) so concurrent requests cannot exceed the limit or create duplicates:
 
 ```
 BEGIN;
@@ -131,21 +133,26 @@ BEGIN;
      found, same hash      -> COMMIT; return 200 with the existing run
      found, different hash -> ROLLBACK; return 409 IDEMPOTENCY_CONFLICT
 
-  -- 3. Daily quota, under the same lock.
+  -- 3. One active run, under the same lock.
+  SELECT id, run_status FROM case_runs
+   WHERE run_status IN ('CREATED', 'ADVOCATES_RUNNING', 'JUDGES_RUNNING') LIMIT 1;
+     found -> ROLLBACK; return 409 RUN_ALREADY_ACTIVE
+
+  -- 4. Daily quota, under the same lock.
   SELECT count(*) FROM case_runs
    WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
      count >= TRIBUNAL_DAILY_RUN_LIMIT -> ROLLBACK; return 429 RATE_LIMITED
 
-  -- 4. Create the run and its first audit event.
+  -- 5. Create the run and its first audit event.
   INSERT INTO case_runs (...);
   INSERT INTO audit_events (... 'RUN_CREATED' ...);
 COMMIT;
--- 5. Only after COMMIT: schedule the background orchestration for the new run.
+-- 6. Only after COMMIT: schedule the background orchestration for the new run.
 ```
 
-- The advisory transaction lock is released automatically on COMMIT or ROLLBACK. Because the quota count and the INSERT happen while the lock is held, two concurrent requests cannot both observe "2 of 3 used" and both insert: the second waits, then counts three and receives 429.
+- The advisory transaction lock is released automatically on COMMIT or ROLLBACK. Because the quota count and the INSERT happen while the lock is held, two concurrent requests cannot both observe "2 of 3 used" and both insert: the second waits, then counts three and receives 429. For the same reason two concurrent requests cannot both find no active run.
 - The idempotency lookup is repeated under the lock, so two concurrent requests that carry the same key cannot both create a run: the second waits, finds the first run and returns the replay (200) or 409. The unique constraint on `case_runs.idempotency_key` is a last-line safeguard; a unique-violation error is handled by rolling back and repeating the lookup, never by returning 500.
-- Run creation is the only code path that inserts into `case_runs`. Retries never touch this transaction or the quota.
+- Run creation is the only code path that inserts into `case_runs`. Retries never touch this transaction or the quota, but they take the same advisory lock (§7.7), because a retry also makes a run active.
 - Any failure inside the transaction rolls back completely, so a failed creation never consumes a quota slot.
 - Background orchestration is scheduled only after the transaction commits, so a run is never executed without a durable `case_runs` row.
 
@@ -165,7 +172,7 @@ All errors use this envelope:
 }
 ```
 
-- `details` is optional: an array of small objects. Field-level validation problems use `{ "field", "issue" }`; a 429 uses `{ "limit", "reset_at" }`; a retry refusal uses `{ "reason" }` (§10).
+- `details` is optional: an array of small objects. Field-level validation problems use `{ "field", "issue" }`; a 429 uses `{ "limit", "reset_at" }`; a retry refusal uses `{ "reason" }` (§10); `RUN_ALREADY_ACTIVE` uses `{ "run_id", "run_status" }` of the active run.
 - Error responses must never contain internal stack traces, file paths, SQL, provider credentials, API keys or the access code.
 - Standard error codes:
 
@@ -175,6 +182,7 @@ All errors use this envelope:
 | 404 | NOT_FOUND | Unknown run, agent or case |
 | 409 | IDEMPOTENCY_CONFLICT | Idempotency key reused with a different body |
 | 409 | RETRY_NOT_ELIGIBLE | Retry refused (see §10; `details` carries the reason) |
+| 409 | RUN_ALREADY_ACTIVE | Another run is active, so no run was created or resumed (§5.1, §7.7) |
 | 422 | VALIDATION_ERROR | Request body failed validation |
 | 429 | RATE_LIMITED | Daily run limit reached |
 | 500 | INTERNAL_ERROR | Unexpected server error (safe message only) |
@@ -292,7 +300,7 @@ Canonical case record (immutable, stored server-side):
 - question: `Was Jon Snow justified in killing Daenerys, based on what he knew at that moment and what he could sensibly expect to happen next?`
 - evidence_boundary: `HBO television series through Season 8, Episode 6`
 
-- **Processing order:** access code → body validation → idempotency lookup → atomic daily-limit enforcement → run creation (§5). The response is 202 for a new run.
+- **Processing order:** access code → body validation → idempotency lookup → active-run check → atomic daily-limit enforcement → run creation (§5). The response is 202 for a new run.
 - **Successful response (202 Accepted):**
 
 ```json
@@ -314,6 +322,7 @@ With a replayed idempotency key, the response is HTTP 200 with the same shape an
 | 202 | — | Run created (or 200 for idempotent replay) |
 | 401 | UNAUTHORIZED | Missing/invalid access code |
 | 409 | IDEMPOTENCY_CONFLICT | Key reused with a different body |
+| 409 | RUN_ALREADY_ACTIVE | Another run is active; `details` contains its `run_id` and `run_status` |
 | 422 | VALIDATION_ERROR | Charge sheet invalid (field details in `details`) |
 | 429 | RATE_LIMITED | Daily run limit reached; `details` includes `limit` and `reset_at` |
 | 500 | INTERNAL_ERROR | Unexpected failure. If it occurs before the transaction commits, nothing is created. A dispatch failure after commit never rolls anything back; see the dispatch-failure rules in §7.3 and §7.7 for what is returned and recorded |
@@ -546,7 +555,7 @@ Contract rules:
 `kind` is `RETRY` when the agent has a previous unsuccessful attempt (`attempt_number` 2) and `START` when the agent has no attempt record (`attempt_number` 1; used to recover a run interrupted before the agent's record existed, §11). A `START` does not consume the agent's retry.
 
 - **Execution behaviour (one transaction, then background execution):**
-  1. Lock the `case_runs` row (`SELECT ... FOR UPDATE`) and re-check eligibility. Two concurrent requests for the same agent therefore cannot both succeed: the second sees the run in a running state and receives 409 `RUN_NOT_RESUMABLE`. The `uq_agent_executions_attempt` unique constraint and the one-active-attempt partial index (§15.2) are the database-level safeguard.
+  1. Take the advisory lock of §5.2, before any row lock. Lock the `case_runs` row (`SELECT ... FOR UPDATE`) and re-check eligibility. Two concurrent requests for the same agent therefore cannot both succeed: the second sees the run in a running state and receives 409 `RUN_NOT_RESUMABLE`. The `uq_agent_executions_attempt` unique constraint and the one-active-attempt partial index (§15.2) are the database-level safeguard. An eligible request is then refused with 409 `RUN_ALREADY_ACTIVE` while another run is active; nothing is recorded and no attempt is used.
   2. Insert a **new** `agent_executions` row (`attempt_number` = previous + 1, or 1 for a START) in `PENDING`, with a complete `input_snapshot` and `input_hash` persisted before any provider call. Earlier attempt records are never modified or deleted.
   3. Set `run_status` to the stage of the requested agent: `ADVOCATES_RUNNING` for an advocate, `JUDGES_RUNNING` for a judge. Write `RETRY_REQUESTED`, `RETRY_RECORDED` and `RUN_STATUS_CHANGED`. Commit.
   4. After commit the background workflow moves the attempt PENDING → RUNNING and calls the provider. Only the requested agent is executed; COMPLETED agents are never re-executed and other unsuccessful agents are not started implicitly.
@@ -561,6 +570,7 @@ Contract rules:
 | 401 | UNAUTHORIZED | Missing/invalid access code |
 | 404 | NOT_FOUND | Unknown run id, or `agent_id` not one of the seven registry ids |
 | 409 | RETRY_NOT_ELIGIBLE | See §10; `details` contains `{ "reason": "..." }` |
+| 409 | RUN_ALREADY_ACTIVE | The agent is eligible, but another run is active; `details` contains that run's `run_id` and `run_status` |
 | 422 | VALIDATION_ERROR | Non-empty, non-`{}` request body |
 | 500 | INTERNAL_ERROR | Unexpected failure before commit (nothing is committed), or a dispatch failure after commit (the new attempt stays committed as FAILED; see the dispatch-failure rules below) |
 
@@ -669,7 +679,7 @@ Maximum **two attempts per agent per run** (one initial execution plus at most o
 | 6 | Judge only: all four advocates have a COMPLETED attempt | reason `ADVOCATES_NOT_COMPLETED` |
 | 7 | Advocate only: no judge attempt exists in the run | reason `ADVOCATE_LOCKED` (judges have consumed the arguments; a new run is required) |
 
-If all checks pass the request is accepted. Eligible attempt statuses are exactly `FAILED`, `TIMED_OUT` and `INVALID_OUTPUT` (`PROCESS_INTERRUPTED` attempts are `FAILED`); an agent with **no attempt record** is also eligible and receives attempt number 1 (`kind: START`).
+If all checks pass the request is accepted, unless another run is active (409 `RUN_ALREADY_ACTIVE`, §7.7). That condition is temporary and concerns another run, so `retry_eligible` does not reflect it. Eligible attempt statuses are exactly `FAILED`, `TIMED_OUT` and `INVALID_OUTPUT` (`PROCESS_INTERRUPTED` attempts are `FAILED`); an agent with **no attempt record** is also eligible and receives attempt number 1 (`kind: START`).
 
 Stage rules (ADR-008):
 
@@ -682,7 +692,7 @@ Stage rules (ADR-008):
 
 ## 11. Interruption and Recovery
 
-Per-agent statuses keep the six canonical tokens; `INTERRUPTED` exists only at run level. The deployment runs a single backend instance, so at startup every unfinished run and every non-terminal attempt belongs to a previous process.
+Per-agent statuses keep the six canonical tokens; `INTERRUPTED` exists only at run level. The deployment runs a single backend instance, so at startup every unfinished run and every non-terminal attempt belongs to a previous process. §11.3 enforces this for backends that execute agents.
 
 ### 11.1 Startup reconciliation
 
@@ -714,6 +724,17 @@ Recovery uses only `POST /api/runs/{run_id}/retry/{agent_id}` (§7.7) and the §
 | The interrupted attempt was already attempt 2 | Attempt 2 is FAILED/PROCESS_INTERRUPTED; no attempt remains for that agent | Not retryable (`ATTEMPT_LIMIT_REACHED`); the run stays INTERRUPTED permanently and a new run is required. It is settled, not stuck: polling stops and `retryable_agent_ids` is empty. |
 
 An agent restarted this way follows the same settlement rule: after each accepted call the run is `ADVOCATES_RUNNING` or `JUDGES_RUNNING`, and when the stage settles the run becomes JUDGES_RUNNING, COMPLETED or INCOMPLETE as defined in §8.2. A run with several agents to recover therefore passes through INCOMPLETE between calls, from which the next eligible call resumes it.
+
+### 11.3 One executing backend per database
+
+An *executing* backend is one that serves the routes that start agent work.
+
+- **Lock:** before startup reconciliation reads or changes any run, the backend takes the PostgreSQL session-level advisory lock `pg_try_advisory_lock(hashtext('tribunal_execution_backend'))` on a dedicated connection, without waiting. Advisory locks are scoped to one database.
+- **Lock taken by another backend:** an executing backend fails to start. It has changed no run and made no provider call.
+- **Other backends** (read-only) take the lock only for the sweep and then release it. If an executing backend holds it, they skip the sweep and start: its unfinished runs are not interrupted.
+- **Lifetime:** an executing backend holds the lock until shutdown, and releases it after its agent work has ended. If startup fails, or the process dies, the lock is released with the connection.
+- **Connection loss:** the backend checks the lock before it accepts a start or a retry, and before every provider call. If the connection was lost, it takes the lock again when it is free. Otherwise it makes no call: the request receives 500 `INTERNAL_ERROR` and creates nothing, and a waiting attempt becomes `FAILED` / `INTERNAL_ERROR`. A provider call already in flight when the connection is lost is not cancelled.
+- **Connection type:** the lock needs a direct or session-mode connection. A transaction-mode pooler does not keep it.
 
 ## 12. Output Schemas and Audit Behaviour
 
@@ -797,6 +818,7 @@ Enforcement requirements:
 - The frontend must prevent duplicate run creation: while a start request is in flight, the start control is disabled; with an `Idempotency-Key`, a replayed request is safe (per §5).
 - The access code is held in frontend memory only and attached to every protected request; on HTTP 401 the UI prompts for re-entry (UI_SPEC.md §8.1).
 - On HTTP 429 from run creation, the UI shows the daily-limit message and reset time; retry controls remain available (retries do not count).
+- On HTTP 409 `RUN_ALREADY_ACTIVE`, the UI says that another run is in progress and, for a start, links to it.
 
 ## 15. Database Contract
 

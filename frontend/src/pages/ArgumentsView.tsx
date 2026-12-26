@@ -1,8 +1,8 @@
 import type { AdvocateOutput, Agent, RunDetail } from "../api";
-import { NoResult, resultOf, sideLabel, Status } from "../components";
+import { NoResult, resultOf, sideLabel, Status, type RetryControl } from "../components";
 import { sectionHref } from "../router";
 
-export function ArgumentsView({ detail }: { detail: RunDetail }) {
+export function ArgumentsView({ detail, control }: { detail: RunDetail; control: RetryControl }) {
   return (
     <>
       <p className="lead">
@@ -15,7 +15,7 @@ export function ArgumentsView({ detail }: { detail: RunDetail }) {
             {detail.agents
               .filter((agent) => agent.side === side)
               .map((agent) => (
-                <Argument key={agent.agent_id} agent={agent} runId={detail.run.run_id} />
+                <Argument key={agent.agent_id} agent={agent} runId={detail.run.run_id} control={control} />
               ))}
           </section>
         ))}
@@ -24,7 +24,11 @@ export function ArgumentsView({ detail }: { detail: RunDetail }) {
   );
 }
 
-function Argument({ agent, runId }: { agent: Agent; runId: string }) {
+function Argument({ agent, runId, control }: {
+  agent: Agent;
+  runId: string;
+  control: RetryControl;
+}) {
   const output = resultOf<AdvocateOutput>(agent);
   return (
     <article className="panel" aria-label={agent.name}>
@@ -32,7 +36,7 @@ function Argument({ agent, runId }: { agent: Agent; runId: string }) {
         <h3>{agent.name}</h3>
         <Status value={agent.current_status} />
       </header>
-      <NoResult agent={agent} auditHref={sectionHref("audit", runId)} />
+      <NoResult agent={agent} auditHref={sectionHref("audit", runId)} control={control} />
       {output && (
         <div className="prose">
           <h4>Position</h4>

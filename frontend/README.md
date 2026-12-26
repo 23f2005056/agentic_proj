@@ -1,7 +1,7 @@
 # Tribunal frontend
 
-React, Vite and TypeScript. It reads recorded runs from the backend. It cannot start a run
-or retry an agent, because the backend does not serve those routes yet.
+React, Vite and TypeScript. It shows recorded runs. It can start a run and retry an agent
+only while the backend reports local execution: see "Local execution" in the main README.
 
 ```
 npm install

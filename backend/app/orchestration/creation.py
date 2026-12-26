@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.agents.canonical import CANONICAL_CHARGE_SHEET
 from app.agents.prompts import sha256_text
 from app.db.models import CaseRun
-from app.orchestration.lifecycle import add_run_event
+from app.orchestration.lifecycle import UNFINISHED_STATUSES, add_run_event
 
 MAX_NOTES_LENGTH = 2000
 _KEY = re.compile(r"[\x20-\x7e]{1,255}")
@@ -31,6 +31,14 @@ class DailyLimitReachedError(Exception):
     def __init__(self, limit: int, reset_at: datetime) -> None:
         super().__init__("The daily run limit has been reached.")
         self.limit, self.reset_at = limit, reset_at
+
+
+class RunAlreadyActiveError(Exception):
+    """Another run is unfinished. Only one run may be active at a time."""
+
+    def __init__(self, run_id: uuid.UUID, run_status: str) -> None:
+        super().__init__("Another run is active.")
+        self.run_id, self.run_status = run_id, run_status
 
 
 @dataclass(frozen=True)
@@ -122,7 +130,7 @@ def _create(
     daily_limit: int,
 ) -> RunReference:
     with session_factory() as session, session.begin():
-        _lock_run_creation(session)
+        lock_run_starts(session)
         if idempotency_key is not None:
             existing = session.scalars(
                 select(CaseRun).where(CaseRun.idempotency_key == idempotency_key)
@@ -131,6 +139,7 @@ def _create(
                 if existing.request_hash != request_hash:
                     raise IdempotencyConflictError
                 return _reference(existing, created=False)
+        refuse_if_a_run_is_active(session)
 
         day_start = _utc_day_start(session)
         used = session.scalar(
@@ -160,9 +169,23 @@ def _is_postgresql(session: Session) -> bool:
     return session.get_bind().dialect.name == "postgresql"
 
 
-def _lock_run_creation(session: Session) -> None:
-    """Serialise run creation. SQLite (tests only) has no advisory locks, so the
-    quota and idempotency guarantees under concurrency hold on PostgreSQL only."""
+def refuse_if_a_run_is_active(session: Session) -> None:
+    """Raise RunAlreadyActiveError if any run is unfinished. Call it only under
+    ``lock_run_starts``; otherwise two requests could both find none."""
+    active = session.execute(
+        select(CaseRun.id, CaseRun.run_status)
+        .where(CaseRun.run_status.in_(UNFINISHED_STATUSES))
+        .order_by(CaseRun.created_at, CaseRun.id)
+        .limit(1)
+    ).one_or_none()
+    if active is not None:
+        raise RunAlreadyActiveError(*active)
+
+
+def lock_run_starts(session: Session) -> None:
+    """Serialise everything that makes a run active: creation and retries. Take it
+    before any row lock. SQLite (tests only) has no advisory locks, so the guarantees
+    under concurrency hold on PostgreSQL only."""
     if _is_postgresql(session):
         # READ COMMITTED: statements after the lock must see what the previous
         # holder committed.

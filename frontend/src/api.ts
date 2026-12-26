@@ -1,5 +1,5 @@
-// Types and client for the read-only endpoints (API_CONTRACT.md sections 6 and 7).
-// The routes that start or retry agents are not served, so nothing here sends a POST.
+// Types and client for the endpoints of API_CONTRACT.md sections 6 and 7. The backend
+// serves the two POST routes for local execution only, and says so in its health answer.
 
 export type RunStatus =
   | "CREATED" | "ADVOCATES_RUNNING" | "JUDGES_RUNNING"
@@ -30,6 +30,7 @@ export interface CaseRecord extends ChargeSheet {
   title: string;
   allowed_verdicts: string[];
   central_questions: string[];
+  charge_sheet_template: ChargeSheet;
   agents: AgentIdentity[];
 }
 
@@ -141,19 +142,40 @@ export interface Audit {
   executions: AuditExecution[];
 }
 
+export interface Health {
+  status: string;
+  database: string;
+  /** Present and true only while this backend can start and retry agents. */
+  local_execution?: true;
+}
+
+export interface StartedRun {
+  run_id: string;
+  run_status: RunStatus;
+}
+
 export const isRunning = (status: RunStatus) =>
   status === "CREATED" || status === "ADVOCATES_RUNNING" || status === "JUDGES_RUNNING";
 
 export const isJudge = (agent: { role: string }) => agent.role === "judge";
 
 /** "unreachable" means the backend did not answer; it says nothing about any agent. */
-export type FailureKind = "unreachable" | "unauthorized" | "not_found" | "error";
+export type FailureKind =
+  | "unreachable" | "unauthorized" | "not_found" | "conflict" | "limit" | "error";
 
 export class ApiFailure extends Error {
-  constructor(readonly kind: FailureKind, message: string) {
+  constructor(
+    readonly kind: FailureKind,
+    message: string,
+    readonly details: Record<string, unknown>[] = [],
+  ) {
     super(message);
   }
 }
+
+const KINDS: Record<number, FailureKind> = {
+  401: "unauthorized", 404: "not_found", 409: "conflict", 429: "limit",
+};
 
 export type Load<T> = (signal: AbortSignal) => Promise<T>;
 
@@ -164,13 +186,26 @@ export const CASE_ID = "TRB-JS-001";
 /** The backend compares the header's raw bytes with the UTF-8 code. */
 const headerValue = (code: string) => String.fromCharCode(...new TextEncoder().encode(code));
 
-async function get<T>(path: string, signal: AbortSignal, code?: string): Promise<T> {
+interface Options {
+  signal: AbortSignal;
+  code?: string;
+  /** Sent as JSON. Its presence makes the request a POST. */
+  post?: unknown;
+  idempotencyKey?: string;
+}
+
+async function request<T>(path: string, options: Options): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (options.code !== undefined) headers["X-Tribunal-Access-Code"] = headerValue(options.code);
+  if (options.post !== undefined) headers["Content-Type"] = "application/json";
+  if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
   let response: Response;
   let body: any;
   try {
     response = await fetch(BASE + path, {
-      headers: code === undefined ? {} : { "X-Tribunal-Access-Code": headerValue(code) },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
+      headers,
+      ...(options.post !== undefined && { method: "POST", body: JSON.stringify(options.post) }),
+      signal: AbortSignal.any([options.signal, AbortSignal.timeout(TIMEOUT_MS)]),
     });
     const text = await response.text();
     try {
@@ -190,18 +225,17 @@ async function get<T>(path: string, signal: AbortSignal, code?: string): Promise
       ? new ApiFailure("unreachable", "The backend did not respond.")
       : new ApiFailure("error", "The server sent an unexpected response.");
   }
-  if (response.status === 401) throw new ApiFailure("unauthorized", message);
-  if (response.status === 404) throw new ApiFailure("not_found", message);
-  throw new ApiFailure("error", message);
+  throw new ApiFailure(KINDS[response.status] ?? "error", message, body.error.details);
 }
 
-export const loadCase: Load<CaseRecord> = (signal) => get(`/api/cases/${CASE_ID}`, signal);
+export const loadCase: Load<CaseRecord> = (signal) => request(`/api/cases/${CASE_ID}`, { signal });
+export const loadHealth: Load<Health> = (signal) => request("/api/health", { signal });
 
 /** Protected requests. ``onDenied`` runs when the backend refuses the access code. */
 export function createApi(code: string, onDenied: () => void) {
-  const guarded = async <T>(path: string, signal: AbortSignal) => {
+  const guarded = async <T>(path: string, signal: AbortSignal, options: Partial<Options> = {}) => {
     try {
-      return await get<T>(path, signal, code);
+      return await request<T>(path, { ...options, signal, code });
     } catch (failure) {
       if (failure instanceof ApiFailure && failure.kind === "unauthorized" && !signal.aborted) {
         onDenied();
@@ -216,6 +250,11 @@ export function createApi(code: string, onDenied: () => void) {
     getRun: (id: string, signal: AbortSignal) => guarded<RunDetail>(run(id), signal),
     getAudit: (id: string, signal: AbortSignal) =>
       guarded<Audit>(`${run(id)}/audit?limit=500`, signal),
+    /** Repeating this with the same key returns the same run instead of a second one. */
+    startRun: (sheet: ChargeSheet, idempotencyKey: string, signal: AbortSignal) =>
+      guarded<StartedRun>(`/api/cases/${CASE_ID}/run`, signal, { post: sheet, idempotencyKey }),
+    retryAgent: (id: string, agentId: string, signal: AbortSignal) =>
+      guarded<unknown>(`${run(id)}/retry/${encodeURIComponent(agentId)}`, signal, { post: {} }),
   };
 }
 

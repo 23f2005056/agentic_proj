@@ -71,8 +71,8 @@ export function About() {
         </p>
         <h2>This version</h2>
         <p>
-          You can read recorded runs and their audit trails. Starting a run and retrying an
-          agent are switched off.
+          You can read recorded runs and their audit trails. A run can be started, and a failed
+          agent retried, only on a computer where local execution has been switched on.
         </p>
       </section>
     </>
