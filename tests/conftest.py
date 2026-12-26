@@ -7,7 +7,7 @@ from app.config import Settings
 _VARS = [
     "ENVIRONMENT", "LOG_LEVEL", "OPENROUTER_API_KEY", "TRIBUNAL_MODEL_ID", "DATABASE_URL",
     "TRIBUNAL_ACCESS_CODE", "TRIBUNAL_DAILY_RUN_LIMIT", "TRIBUNAL_AGENT_TIMEOUT_SECONDS",
-    "CORS_ORIGINS", "TRIBUNAL_LOCAL_EXECUTION",
+    "CORS_ORIGINS", "TRIBUNAL_LOCAL_EXECUTION", "RENDER",
 ]
 
 # Importing app.main builds the deployed app, which reads the settings while tests

@@ -56,6 +56,7 @@ Runs before the backend accepts requests. It handles runs in CREATED, ADVOCATES_
 - **`.env` rule for Claude:** Claude must not create or modify the real `.env`; only `.env.example` with placeholders. This restricts Claude's actions only; the human user configures their own local `.env` (see the README).
 - No live OpenRouter calls and no Supabase or cloud connections unless the human separately authorises them.
 - **Access code:** `TRIBUNAL_ACCESS_CODE`, sent in the `X-Tribunal-Access-Code` header. Compare in constant time; check it first, before any other request processing (HTTP 401). Never log, store, audit or return it. The frontend keeps it in memory only.
+- **Wrong codes** (API_CONTRACT section 3.2, backend/app/api/attempt_limit.py): 10 from one address within 15 minutes give HTTP 429 `RATE_LIMITED`, even for the right code. On Render the address is `CF-Connecting-IP`; never use `X-Forwarded-For` or, on Render, `request.client`. The counts are in memory, so the backend runs one worker.
 - **Daily limit:** at most three new runs per UTC day (`TRIBUNAL_DAILY_RUN_LIMIT`, default 3), HTTP 429, enforced atomically in PostgreSQL with `pg_advisory_xact_lock`. Retries do not count.
 - **Run creation order:** access code, then body validation, then `Idempotency-Key` lookup, then the active-run check (409 `RUN_ALREADY_ACTIVE`), then daily quota, then run creation. The same key with the same body returns the existing run (HTTP 200, no quota used); the same key with a different body returns 409 `IDEMPOTENCY_CONFLICT`.
 - **Canonical charge sheet:** `case_id`, `defendant`, `deceased`, `decision`, `question` and `evidence_boundary` are immutable server-side values. Submitted values must match exactly, or HTTP 422.
@@ -97,6 +98,7 @@ Commits on main:
 - 70426b8: Stage B human review report, and CLAUDE.md updated after the completed run.
 - aea5ae7: read-only React frontend (frontend/).
 - 18c437d: local execution (start and manual retry), with the one-active-run and one-backend safeguards.
+- 78edd1a: first real local run recorded.
 
 Both prompt sets are frozen at version 1.0.0. Any wording change needs human review, a new version and an appended digest; never replace an existing digest.
 - Advocates: PROMPT_VERSION, tests/test_advocate_prompts.py, sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7
@@ -113,6 +115,16 @@ Both prompt sets are frozen at version 1.0.0. Any wording change needs human rev
 - Differences from the specifications, awaiting a human decision: they describe concurrent execution within a bound, and API_CONTRACT section 7.1 does not list the health field.
 - **One active run** (API_CONTRACT section 5): a start, and also a retry, is refused with 409 `RUN_ALREADY_ACTIVE` while another run is CREATED, ADVOCATES_RUNNING or JUDGES_RUNNING. The check runs under the run-creation advisory lock (`lock_run_starts`), which must be taken before any row lock.
 - **One executing backend per database** (API_CONTRACT section 11.3, backend/app/db/execution_lock.py): a session-level advisory lock, taken before reconciliation and held until shutdown. A second executing backend fails to start and changes nothing; a read-only backend skips reconciliation while the lock is held. The lock is checked before every start, retry and provider call.
+
+**Public read-only deployment: prepared, not deployed** (docs/DEPLOYMENT.md). Render Static Site and Web Service, and Supabase through its session pooler.
+- It was rehearsed only locally, on 26 December 2026, against a disposable PostgreSQL container with TLS. Render, Supabase and the `CF-Connecting-IP` behaviour are not verified.
+- In production, startup and Alembic refuse a `DATABASE_URL` without `sslmode=verify-full` and a readable root certificate, or with port 6543 (`require_database_url` in backend/app/db/session.py).
+- `/docs`, `/redoc` and `/openapi.json` do not exist in production.
+- Render sets `RENDER=true`; the backend then refuses to start unless `ENVIRONMENT=production`.
+- `OPENROUTER_API_KEY` must not be set there.
+- Production installs backend/requirements.txt; tests need backend/requirements-dev.txt.
+- Every page shows a notice that the output is AI-generated and not fact-checked, and that the verdicts are independent and never combined.
+- Creating cloud services, production migrations, importing a run and deploying each need separate human approval.
 
 **Live provider verification (ADR-007), completed:**
 - Stage A passed on 25 December 2026: three successful real judge calls, using hand-written sample arguments. It does not show that live advocates or a full seven-agent run work.
@@ -143,9 +155,10 @@ Human-approved orchestration decisions:
 - Judge-stage setup failure: savepoint rollback, advocates stay COMPLETED, run INCOMPLETE with SETUP_FAILED (API_CONTRACT section 8.2). Only `JudgeSetupError` counts as a setup failure; every other exception, including any database error, propagates and follows API_CONTRACT section 8.3. Its log line names the run, the judge and a fixed category, never argument text.
 
 Tests:
-- Python suite without the untracked tests/test_chronology.py: 1259 passed, no failures, none skipped, warnings treated as errors. Provider tests use mocks. That file adds 518 tests, so a full local run reports 1777.
+- Python suite without the untracked tests/test_chronology.py: 1302 passed, no failures, none skipped, warnings treated as errors. Provider tests use mocks. That file adds 518 tests, so a full local run reports 1820.
 - Local execution: 32 of those tests (tests/test_local_execution.py), and 8 for the execution lock (tests/test_execution_lock.py, PostgreSQL only).
-- Frontend: 40 tests (`npm test` in frontend/). `npm run build` also checks the types.
+- Production settings, database TLS, wrong access codes: 43 of those tests (tests/test_production.py).
+- Frontend: 46 tests (`npm test` in frontend/). `npm run build` also checks the types.
 - tests/conftest.py shuts out the developer's `.env` file and environment before any test module is imported. Keep it that way; the application itself still reads `.env`.
 - Stage B: 278 of those tests are specific to the Stage B script.
 - PostgreSQL: 257 of those tests ran against local PostgreSQL 17.12 (disposable Docker container). They skip when `docker` is unavailable or not on PATH, and the run still succeeds, so always check for zero skipped.
@@ -170,4 +183,4 @@ Preserved live evidence, outside the repository. Do not delete or change either 
 - Sequential Stage B run (completed): `C:\Users\DELL\Documents\Tribunal-Stage-B-Sequential`. The report lists the SHA-256 hashes of its 12 files.
 - Earlier concurrent Stage B run (incomplete): `C:\Users\DELL\Documents\Tribunal-Stage-B-20261225`.
 
-Next: a human review of the content of the first local run, and a decision on the corrective work recommended in the Stage B report.
+Next: human review of the deployment preparation, a human review of the content of the first local run, and a decision on the corrective work recommended in the Stage B report.

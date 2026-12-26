@@ -29,6 +29,7 @@ export function AccessGate({ denied, onAccepted }: {
       const kind = error instanceof ApiFailure ? error.kind : "error";
       setProblem(
         kind === "unauthorized" ? "Access was denied. Check the code and try again."
+        : kind === "limit" ? "Too many incorrect codes were entered. Wait up to 15 minutes, then try again."
         : kind === "unreachable" ? "The backend did not respond. It may be starting up. Try again shortly."
         : "The server could not check the code. Try again shortly.",
       );

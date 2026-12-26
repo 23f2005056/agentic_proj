@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.access import require_access_code, require_local_caller
+from app.api.attempt_limit import AttemptLimiter
 from app.api.errors import install_error_handling
 from app.api.routes import protected_router, router
 from app.api.run_actions import run_actions_router
@@ -130,8 +131,15 @@ def create_app(
                 lock.release()
             dispose_engine(app)
 
-    app = FastAPI(title="The Tribunal", version="0.1.0", lifespan=lifespan)
+    # The generated API documentation is for development only.
+    documentation = (
+        {"docs_url": None, "redoc_url": None, "openapi_url": None}
+        if settings.environment == "production"
+        else {}
+    )
+    app = FastAPI(title="The Tribunal", version="0.1.0", lifespan=lifespan, **documentation)
     app.state.settings = settings
+    app.state.attempt_limiter = AttemptLimiter()
     app.state.engine = None
     app.state.local_execution = local_execution
 

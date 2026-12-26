@@ -48,6 +48,9 @@ nav a { color: var(--on-navy-quiet); text-decoration: none; padding: 0.35rem 0; 
 nav a:hover { color: var(--on-navy); }
 nav a[aria-current] { color: var(--on-navy); border-color: var(--gold); }
 
+.disclaimer { background: #f7ecd2; color: var(--ink); border-bottom: 1px solid #d8b56a; }
+.disclaimer p { max-width: 76rem; margin: 0 auto; padding: 0.7rem 1rem; }
+
 main, footer { max-width: 76rem; margin: 0 auto; padding: 2.25rem 1rem; }
 main { display: grid; gap: 1.5rem; grid-template-columns: minmax(0, 1fr); min-height: 70vh; align-content: start; }
 footer { color: var(--on-navy-quiet); padding-block: 1.25rem 2.5rem; }

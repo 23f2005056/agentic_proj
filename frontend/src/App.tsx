@@ -120,6 +120,13 @@ export function App() {
           {link("#/about", "About", route.page === "about")}
         </nav>
       </header>
+      <aside className="disclaimer" aria-label="About these results">
+        <p>
+          <strong>Everything the agents say is AI-generated</strong> and has not been
+          independently fact-checked. It can contain mistakes. The three judges' verdicts are
+          independent of each other and are never combined into one result.
+        </p>
+      </aside>
       <main id="main" ref={main} tabIndex={-1}>
         {page}
       </main>

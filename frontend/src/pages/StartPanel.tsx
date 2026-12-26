@@ -5,8 +5,8 @@ import { sectionHref } from "../router";
 
 function explain(failure: unknown): ReactNode {
   if (!(failure instanceof ApiFailure)) return "Something went wrong in this page.";
-  if (failure.kind === "limit") {
-    const { limit, reset_at } = failure.details[0] ?? {};
+  if (failure.kind === "limit" && failure.details[0]?.reset_at !== undefined) {
+    const { limit, reset_at } = failure.details[0];
     return `The daily limit of ${limit} runs has been reached. It resets at ${formatTime(String(reset_at))}. Retrying an agent in an existing run still works.`;
   }
   const other = failure.details[0]?.run_id;

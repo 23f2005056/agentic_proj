@@ -8,12 +8,13 @@ or credentials.
 from __future__ import annotations
 
 import logging
+import ssl
 import threading
 from collections.abc import Iterator
 
 from fastapi import Request
 from sqlalchemy import Engine, create_engine, event, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -22,6 +23,7 @@ from app.config import Settings
 logger = logging.getLogger(__name__)
 
 REQUIRED_DRIVERNAME = "postgresql+psycopg"
+TRANSACTION_POOLER_PORT = 6543  # Supabase; it does not keep session-level locks
 _engine_lock = threading.Lock()
 
 
@@ -61,20 +63,56 @@ def build_engine(url: str) -> Engine:
     return engine
 
 
-def create_db_engine(settings: Settings) -> Engine:
-    """Create the deployment engine from settings (PostgreSQL via Psycopg 3 only)."""
-    if settings.database_url is None:
-        raise DatabaseNotConfiguredError("DATABASE_URL is not configured.")
-    url = settings.database_url.get_secret_value()
+def _require_verified_tls(url: URL) -> None:
+    """Refuse a production URL that would not verify the server's certificate and name."""
+    # A repeated parameter is a tuple here, so it is refused too.
+    if url.query.get("sslmode") != "verify-full":
+        raise DatabaseNotConfiguredError(
+            "In production, DATABASE_URL must set sslmode=verify-full (exactly once)."
+        )
+    certificate = url.query.get("sslrootcert")
+    authorities = 0
+    if isinstance(certificate, str):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        try:
+            context.load_verify_locations(cafile=certificate)
+            authorities = context.cert_store_stats()["x509_ca"]
+        except (OSError, ValueError):  # missing or unreadable, or not a certificate
+            pass
+    if not authorities:
+        raise DatabaseNotConfiguredError(
+            "In production, sslrootcert in DATABASE_URL must be the path of a readable "
+            "PEM file with the database's root certificate."
+        )
+    if url.port == TRANSACTION_POOLER_PORT:
+        raise DatabaseNotConfiguredError(
+            "DATABASE_URL uses the transaction-mode pooler (port 6543). "
+            "Use the session pooler, port 5432."
+        )
+
+
+def require_database_url(settings: Settings, url: str | None = None) -> str:
+    """The checked database URL: ``url`` if given (Alembic's -x), else DATABASE_URL."""
+    if url is None:
+        if settings.database_url is None:
+            raise DatabaseNotConfiguredError("DATABASE_URL is not configured.")
+        url = settings.database_url.get_secret_value()
     try:
-        drivername = make_url(url).drivername
+        parsed = make_url(url)
     except ArgumentError:
         raise DatabaseNotConfiguredError("DATABASE_URL is not a valid database URL.") from None
-    if drivername != REQUIRED_DRIVERNAME:
+    if parsed.drivername != REQUIRED_DRIVERNAME:
         raise DatabaseNotConfiguredError(
             f"DATABASE_URL must use the '{REQUIRED_DRIVERNAME}://' scheme."
         )
-    return build_engine(url)
+    if settings.environment == "production":
+        _require_verified_tls(parsed)
+    return url
+
+
+def create_db_engine(settings: Settings) -> Engine:
+    """Create the deployment engine from settings (PostgreSQL via Psycopg 3 only)."""
+    return build_engine(require_database_url(settings))
 
 
 def create_session_factory(engine: Engine) -> sessionmaker[Session]:

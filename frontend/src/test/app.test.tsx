@@ -507,3 +507,39 @@ test("a retry refused because of another run says so", async () => {
   await userEvent.click(await screen.findByRole("button", { name: "Retry Jon Snow" }));
   expect(await screen.findByText(/Another run is in progress/)).toBeInTheDocument();
 });
+
+// ---- the public site ----
+
+test.each(["", "#/about", "#/judgments", "#/nothing/here"])(
+  "every page says the output is AI-generated and unchecked (%s)", (hash) => {
+    window.location.hash = hash;
+    render(<App />);
+    const notice = screen.getByRole("complementary", { name: "About these results" });
+    expect(notice).toHaveTextContent("AI-generated and has not been independently fact-checked");
+    expect(notice).toHaveTextContent("verdicts are independent of each other and are never combined");
+  });
+
+const LOCKED = () => new Response(JSON.stringify({ error: {
+  code: "RATE_LIMITED", message: "Too many incorrect access codes. Try again later.",
+  details: [{ retry_after_seconds: 900 }],
+} }), { status: 429 });
+
+test("too many wrong access codes are explained", async () => {
+  window.location.hash = "#/judgments";
+  override = LOCKED;
+  render(<App />);
+  await enterCode();
+  expect(await screen.findByText(/Too many incorrect codes were entered/)).toBeInTheDocument();
+});
+
+test("a start refused for wrong codes is not reported as the daily limit", async () => {
+  health = { local_execution: true };
+  onPost = LOCKED;
+  window.location.hash = "#/tribunal";
+  render(<App />);
+  await enterCode();
+  await userEvent.click(await screen.findByRole("button", { name: /^Start/ }));
+  await userEvent.click(await screen.findByRole("button", { name: /^(Yes|Start)/ }));
+  expect(await screen.findByText(/Too many incorrect access codes/)).toBeInTheDocument();
+  expect(screen.queryByText(/daily limit of/)).not.toBeInTheDocument();
+});

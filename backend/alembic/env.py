@@ -6,6 +6,9 @@ The database URL is resolved, in order, from:
 2. ``-x url=...`` on the command line,
 3. the DATABASE_URL setting (environment variable or root .env).
 
+With ENVIRONMENT=production the URL must pass the application's own checks
+(verified TLS, not the transaction-mode pooler).
+
 The URL is never logged or written to a file. Nothing here runs at FastAPI startup.
 """
 
@@ -17,7 +20,7 @@ from sqlalchemy import pool
 
 from app.config import Settings
 from app.db.models import Base  # noqa: F401  (registers all tables)
-from app.db.session import DatabaseNotConfiguredError, build_engine
+from app.db.session import DatabaseNotConfiguredError, build_engine, require_database_url
 
 config = context.config
 if config.config_file_name is not None:
@@ -28,8 +31,11 @@ target_metadata = Base.metadata
 
 def _resolve_url() -> str:
     url = context.get_x_argument(as_dictionary=True).get("url")
+    settings = Settings()
+    if settings.environment == "production":
+        return require_database_url(settings, url or None)
     if not url:
-        secret = Settings().database_url
+        secret = settings.database_url
         url = secret.get_secret_value() if secret is not None else None
     if not url:
         raise DatabaseNotConfiguredError(

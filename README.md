@@ -15,7 +15,7 @@ The Tribunal evaluates a historical decision from the HBO series *Game of Throne
 
 **The routes that start a run or a retry are never registered in production.** They are off by default and can be switched on for local development only: see "Local execution" below.
 
-Tests: the full Python suite reports 1259 passed and none skipped, with warnings treated as errors. 257 of those tests ran against local PostgreSQL 17.12 in a disposable container. The frontend has 40 tests. Provider tests use mocks, and no test needs credentials or internet access.
+Tests: the full Python suite reports 1302 passed and none skipped, with warnings treated as errors. 257 of those tests ran against local PostgreSQL 17.12 in a disposable container. The frontend has 46 tests. Provider tests use mocks, and no test needs credentials or internet access.
 
 Live verification: on 25 December 2026 a separate script completed one full run of seven real calls, one at a time. The technical execution was accepted, but **the content quality of the agents' output was not accepted as validated**: see `docs/verification/STAGE_B_LIVE_HUMAN_REVIEW.md`.
 
@@ -27,7 +27,7 @@ Not verified:
 - **The accuracy of the agents' output.** The content of the real local run has not been reviewed.
 - **Real failures and retries in the application.** They have been tested only with a mocked provider.
 - **Concurrent live calls.** The only attempt was partly refused by the provider (HTTP 402).
-- **Deployment.** The application has not been deployed.
+- **Deployment.** The application has not been deployed. A public read-only deployment is prepared: see `docs/DEPLOYMENT.md`.
 
 Known limitations:
 
@@ -35,6 +35,7 @@ Known limitations:
 - **Local execution is for this computer only.** The Start and Retry routes answer only loopback addresses (127.0.0.1 and ::1). The feature must never be enabled on a public server, or reached through a proxy or tunnel.
 - **Execution lock connection.** The lock that allows one executing backend per database needs a direct or session-mode PostgreSQL connection. It does not work through a transaction-mode pooler.
 - **Losing that connection.** A provider request already in flight when the lock's connection is lost cannot be cancelled immediately: it ends with its answer or its timeout. If another backend takes the lock meanwhile, one of its calls can overlap that request. No further call is made without the lock.
+- **Wrong access codes.** Ten from one address within 15 minutes lock that address out for up to 15 minutes. The counts are in memory, so a restart clears them, and guessing from many addresses is stopped only by a long, random code.
 - **Retry wording.** DECISIONS ADR-001 ("controlled retry behaviour") and AGENT_PROTOCOL §12.5 ("never retries automatically") are worded differently. This is unresolved and needs a human decision; the code currently makes no automatic retries.
 
 Authoritative requirements are in `context/` and `specification/` (start with `specification/API_CONTRACT.md`).
@@ -54,9 +55,11 @@ Python 3.12 must be installed. Run these commands from the repository root:
 py -3.12 -m venv .venv
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 .\.venv\Scripts\Activate.ps1
-pip install -r backend\requirements.txt
+pip install -r backend\requirements-dev.txt
 Copy-Item .env.example .env
 ```
+
+`requirements-dev.txt` adds the test packages to `requirements.txt`, which is all that production installs.
 
 `.env` is a local configuration file and must never be committed (it is excluded by `.gitignore`). It is loaded from the repository root regardless of the directory the server is started from. All values are optional for a local start, but without `TRIBUNAL_ACCESS_CODE` every protected request is refused with 401, and once `DATABASE_URL` is set the database must be reachable and migrated or the backend will not start.
 

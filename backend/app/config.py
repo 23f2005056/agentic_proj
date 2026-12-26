@@ -26,6 +26,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        # A rejected setting must not print the others, secrets included, to the log.
+        hide_input_in_errors=True,
     )
 
     environment: Literal["development", "test", "production"] = "development"
@@ -42,6 +44,9 @@ class Settings(BaseSettings):
 
     # Serve the routes that start and retry agents. See local_execution_enabled.
     tribunal_local_execution: bool = False
+
+    # Set to "true" by Render itself on every service. Never set it by hand.
+    render: bool = False
 
     # JSON list (e.g. ["http://localhost:5173"]) or comma-separated string.
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
@@ -83,6 +88,13 @@ class Settings(BaseSettings):
     def _no_wildcard_cors_in_production(self) -> "Settings":
         if self.environment == "production" and "*" in self.cors_origins:
             raise ValueError("CORS_ORIGINS must not contain a wildcard in production")
+        return self
+
+    @model_validator(mode="after")
+    def _render_is_production(self) -> "Settings":
+        # Forgetting ENVIRONMENT would silently switch the production checks off.
+        if self.render and self.environment != "production":
+            raise ValueError("ENVIRONMENT must be production on Render")
         return self
 
     @property

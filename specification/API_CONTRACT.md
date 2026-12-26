@@ -82,6 +82,15 @@ The deployed application is protected by a shared access code (ADR-010). There a
 
 Public endpoints return no run data and accept no secrets.
 
+### 3.2 Limit on incorrect access codes
+
+- After 10 incorrect codes from one client address within 15 minutes, every protected endpoint answers that address with HTTP 429 and error code `RATE_LIMITED`, **even when the code is correct**, until the oldest of the 10 is 15 minutes old. Refused requests do not extend the wait.
+- `details` carries `retry_after_seconds`, and the `Retry-After` header has the same value. The check is part of the access-code check, so nothing else in the request is processed first.
+- A request without a code, or made while no code is configured, returns 401 and is not counted. A correct code does not clear the count. Public endpoints are not limited.
+- **Client address:** on Render, the `CF-Connecting-IP` header set by its edge; requests without exactly one valid value share one count. Elsewhere, the address of the connection. `X-Forwarded-For` is never used. An IPv6 address counts as its /64 network.
+- The counts are held in the memory of the single backend process, so a restart clears them. Neither the address nor the code is logged.
+- The limit does not stop guessing from many addresses: the access code must be long and random.
+
 ## 4. Daily Run Limit
 
 - Maximum **three new Tribunal runs per UTC calendar day per deployment**.
@@ -172,7 +181,7 @@ All errors use this envelope:
 }
 ```
 
-- `details` is optional: an array of small objects. Field-level validation problems use `{ "field", "issue" }`; a 429 uses `{ "limit", "reset_at" }`; a retry refusal uses `{ "reason" }` (§10); `RUN_ALREADY_ACTIVE` uses `{ "run_id", "run_status" }` of the active run.
+- `details` is optional: an array of small objects. Field-level validation problems use `{ "field", "issue" }`; a 429 uses `{ "limit", "reset_at" }` for the daily run limit and `{ "retry_after_seconds" }` for incorrect access codes (§3.2); a retry refusal uses `{ "reason" }` (§10); `RUN_ALREADY_ACTIVE` uses `{ "run_id", "run_status" }` of the active run.
 - Error responses must never contain internal stack traces, file paths, SQL, provider credentials, API keys or the access code.
 - Standard error codes:
 
@@ -184,7 +193,7 @@ All errors use this envelope:
 | 409 | RETRY_NOT_ELIGIBLE | Retry refused (see §10; `details` carries the reason) |
 | 409 | RUN_ALREADY_ACTIVE | Another run is active, so no run was created or resumed (§5.1, §7.7) |
 | 422 | VALIDATION_ERROR | Request body failed validation |
-| 429 | RATE_LIMITED | Daily run limit reached |
+| 429 | RATE_LIMITED | Daily run limit reached (§4), or too many incorrect access codes from this address (§3.2) |
 | 500 | INTERNAL_ERROR | Unexpected server error (safe message only) |
 
 ## 7. Endpoints
@@ -817,7 +826,8 @@ Enforcement requirements:
 - Cold-start tolerance (ADR-004): network errors, HTTP 502/503 or timeouts during polling are treated as "backend waking", shown as a connecting state, and retried with back-off (for example 5s → 10s → 20s → 30s cap). They are never displayed as agent execution failures.
 - The frontend must prevent duplicate run creation: while a start request is in flight, the start control is disabled; with an `Idempotency-Key`, a replayed request is safe (per §5).
 - The access code is held in frontend memory only and attached to every protected request; on HTTP 401 the UI prompts for re-entry (UI_SPEC.md §8.1).
-- On HTTP 429 from run creation, the UI shows the daily-limit message and reset time; retry controls remain available (retries do not count).
+- On HTTP 429 with `reset_at` from run creation, the UI shows the daily-limit message and reset time; retry controls remain available (retries do not count).
+- On HTTP 429 for incorrect access codes (§3.2), the UI says that too many incorrect codes were entered and never reports it as the daily limit.
 - On HTTP 409 `RUN_ALREADY_ACTIVE`, the UI says that another run is in progress and, for a start, links to it.
 
 ## 15. Database Contract
