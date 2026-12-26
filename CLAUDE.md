@@ -78,7 +78,7 @@ Runs before the backend accepts requests. It handles runs in CREATED, ADVOCATES_
 Plan, implement, verify, then stop for human review before the next major task.
 
 ## Current project progress
-Commits on main before the local execution work described below:
+Commits on main:
 - 4d6b96e: Milestone 1 documentation.
 - bf2d18c: FastAPI backend foundation.
 - 0785291, fc2f5c5: CLAUDE.md created, then aligned with the specifications.
@@ -96,12 +96,16 @@ Commits on main before the local execution work described below:
 - c909eea: CLAUDE.md updated after the incomplete Stage B run.
 - 70426b8: Stage B human review report, and CLAUDE.md updated after the completed run.
 - aea5ae7: read-only React frontend (frontend/).
+- 18c437d: local execution (start and manual retry), with the one-active-run and one-backend safeguards.
 
 Both prompt sets are frozen at version 1.0.0. Any wording change needs human review, a new version and an appended digest; never replace an existing digest.
 - Advocates: PROMPT_VERSION, tests/test_advocate_prompts.py, sha256:1de553076f9824ade29d35cbfe7584354fb44cdfe6f52121361159298b0d63a7
 - Judges: JUDGE_PROMPT_VERSION, tests/test_judge_prompts.py, sha256:46a2f52d808b01e733b16990cbf5e6060d1c61e4dc48f76aebbca1b99d0ff884
 
-**Current milestone: local execution, implemented and awaiting human review.** Approved for LOCAL DEVELOPMENT ONLY: starting a run and retrying an agent from the frontend. Tested with mocked providers only; no real run has been started through the application.
+**Current milestone: local execution, implemented and used for its first real run.** Approved for LOCAL DEVELOPMENT ONLY: starting a run and retrying an agent from the frontend.
+- **First real run through the application: 26 December 2026** (run `1e76bf47-38f5-438f-9a3b-c5237e430c96`), started by the user. All seven agents COMPLETED, one attempt each, strictly one at a time, in 338 seconds. The report is docs/verification/LOCAL_LIVE_RUN_VERIFICATION.md. Its content has not been reviewed, and its cost was not recorded.
+- Its three verdicts are independent historical outputs, under the same rules as those of Stage B below. The records are in the local PostgreSQL database (container `tribunal-local-db`, volume `tribunal-local-data`): do not delete or change them.
+- Real failures and retries have not occurred in the application; they are tested with mocked providers only.
 - `Settings.local_execution_enabled` (backend/app/config.py) needs `TRIBUNAL_LOCAL_EXECUTION=true` and `ENVIRONMENT=development` set by name, because development is also the default. Production never registers the two POST routes, whatever the flag or a supplied judge stage says.
 - In local execution the access code is checked first (401), then the caller: any address other than 127.0.0.1 or ::1 gets 404 (`require_local_caller`). A proxy on the same computer that sends no `X-Forwarded-For` looks local, and so does everyone if uvicorn trusts forwarded headers from any address.
 - `LOCAL_MAX_CONCURRENT = 1` (backend/app/main.py): one provider call at a time in the process, across all runs and retries, in the order ADV-01 to ADV-04, then JUD-01 to JUD-03. A failed advocate does not stop the other advocates.
@@ -154,7 +158,7 @@ Known limitations:
 - A provider request already in flight when the lock's connection is lost cannot be cancelled immediately; it ends with its answer or its timeout. If another backend takes the lock meanwhile, one of its calls can overlap that request. No further call is made without the lock.
 - An unexpected error while judge attempts are created ends the last advocate as INTERNAL_ERROR and its result is lost (API_CONTRACT section 8.3).
 
-The only live OpenRouter calls made are the three of Stage A, the four of the incomplete Stage B run and the seven of the sequential Stage B run. No deployment has been made. Not verified: the factual quality of agent output; that concurrent live calls work (the only concurrent attempt was partly refused); Supabase or production database connectivity; deployment.
+The only live OpenRouter calls made are the three of Stage A, the four of the incomplete Stage B run, the seven of the sequential Stage B run and the seven of the first local application run. No deployment has been made. Not verified: the factual quality of agent output; that concurrent live calls work (the only concurrent attempt was partly refused); Supabase or production database connectivity; deployment.
 
 Not implemented in the frontend: the notes field.
 
@@ -166,4 +170,4 @@ Preserved live evidence, outside the repository. Do not delete or change either 
 - Sequential Stage B run (completed): `C:\Users\DELL\Documents\Tribunal-Stage-B-Sequential`. The report lists the SHA-256 hashes of its 12 files.
 - Earlier concurrent Stage B run (incomplete): `C:\Users\DELL\Documents\Tribunal-Stage-B-20261225`.
 
-Next: human review of local execution and an explicit approval, before any real run through the application. The corrective work recommended in the Stage B report also awaits a decision.
+Next: a human review of the content of the first local run, and a decision on the corrective work recommended in the Stage B report.
