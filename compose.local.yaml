@@ -41,5 +41,16 @@ services:
     profiles: [migrate]
     command: alembic upgrade head
 
+  # Sets up the hosted database of the public site: see docs/DEPLOYMENT.md.
+  publish:
+    <<: *backend
+    profiles: [publish]
+    volumes:
+      - ./backend:/app/backend:ro
+      - type: bind  # the two values for Render are written here, outside the repository
+        source: ${USERPROFILE:-${HOME}}/Documents
+        target: /out
+    command: python scripts/publish_runs.py --output /out
+
 networks:
   default: {name: tribunal-local, external: true}

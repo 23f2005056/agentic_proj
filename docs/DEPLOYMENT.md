@@ -6,6 +6,23 @@ A Render Static Site (frontend), a Render Web Service (backend) and a Supabase P
 
 Keep the database password, the full `DATABASE_URL` and the access code out of the repository, the frontend, chats and screenshots.
 
+## The short way
+
+Two tools do most of steps 1 to 5. The sections below explain every setting, and are the way to do it by hand.
+
+1. **Supabase:** create a project in Singapore, enforce SSL and turn the Data API off (step 1, points 1 to 3).
+2. **Database:** with the local database running, run this and answer its questions. It needs the session pooler address (Connect, Session pooler) and the database password.
+
+   ```powershell
+   docker compose -f compose.local.yaml run --rm publish
+   ```
+
+   It creates the tables, copies the newest COMPLETED run of each version, creates the read-only login and writes a file with the two values for Render to your Documents folder. It never changes the local database or a run that is already there.
+3. **Render:** New, Blueprint, this repository. `render.yaml` holds every setting except the two secrets that Render asks for: take them from that file.
+4. If Render gives a service another address than the one in `render.yaml`, follow step 5. Then do step 6.
+
+The certificate is in the repository, `backend/certs/supabase-root-2021-ca.crt`. It is Supabase's public root certificate, not a secret: it only lets the backend check that it talks to Supabase. So no secret file is needed on Render.
+
 ## 1. Supabase
 
 1. Create a project. Choose the region you will also use on Render.
@@ -40,7 +57,7 @@ Remove-Item Env:DATABASE_URL, Env:ENVIRONMENT
 - `Read-Host` keeps the URL out of the command history.
 - **Check that the URL names the Supabase host before you press Enter.** Never run `downgrade` on this database: it deletes the tables.
 
-The new database has no runs, so the site lists none. Copying a recorded run into it is a separate task that is not covered here.
+The new database has no runs, so the site lists none until `publish` copies them (see The short way).
 
 ### Recommended: a login that can only read
 
@@ -57,14 +74,6 @@ Then use `tribunal_reader.PROJECT_REF` and its password in Render's `DATABASE_UR
 - If the database ever holds an unfinished run, startup must mark it as interrupted, which this login cannot do, so the backend does not start.
 - If row level security is on for these tables, this login sees no rows.
 
-## Shortcut for steps 3 and 4: the Blueprint
-
-`render.yaml` holds every setting of steps 3 and 4 except the secrets. It has not been tried on Render yet.
-
-1. In Render: **New, Blueprint**, then choose this repository. Render asks for `DATABASE_URL` and `TRIBUNAL_ACCESS_CODE`.
-2. Open the backend service, **Environment, Secret Files**, and add `supabase-ca.crt`. A Blueprint cannot hold it, so the first deploy fails without it. Deploy again.
-3. If the addresses differ from those in the file, follow step 5. Then do step 6.
-
 ## 3. Backend: Render Web Service
 
 | Setting | Value |
@@ -78,7 +87,6 @@ Then use `tribunal_reader.PROJECT_REF` and its password in Render's `DATABASE_UR
 | Pre-Deploy Command | empty |
 | Auto-Deploy | off |
 | Instances | 1 |
-| Secret File | name `supabase-ca.crt`, content: the certificate from step 1 |
 
 | Environment variable | Value |
 |---|---|
@@ -87,7 +95,7 @@ Then use `tribunal_reader.PROJECT_REF` and its password in Render's `DATABASE_UR
 | `PYTHON_VERSION` | `3.12.10` |
 | `LOG_LEVEL` | `INFO` |
 | `CORS_ORIGINS` | the frontend's address, for example `https://NAME.onrender.com` |
-| `DATABASE_URL` | secret; `CERTIFICATE_PATH` is `/etc/secrets/supabase-ca.crt` |
+| `DATABASE_URL` | secret; `CERTIFICATE_PATH` is `certs/supabase-root-2021-ca.crt` |
 | `TRIBUNAL_ACCESS_CODE` | secret; at least 20 random characters |
 
 - **Do not set `OPENROUTER_API_KEY`.** Nothing here uses it.
@@ -165,7 +173,7 @@ Ten wrong codes from one address within 15 minutes, and that address gets HTTP 4
 | Message in the log | Cause |
 |---|---|
 | `ENVIRONMENT must be production on Render` | The variable is missing or wrong |
-| `must set sslmode=verify-full` or `sslrootcert ... must be the path` | See step 1; check the secret file's name |
+| `must set sslmode=verify-full` or `sslrootcert ... must be the path` | See step 1; check the certificate path |
 | `Startup reconciliation failed` | The database cannot be reached, is paused, has no tables, or its certificate or name could not be verified |
 
 ## Limits of this deployment
