@@ -10,7 +10,7 @@ Keep the database password, the full `DATABASE_URL` and the access code out of t
 
 Two tools do most of steps 1 to 5. The sections below explain every setting, and are the way to do it by hand.
 
-1. **Supabase:** create a project in Singapore, enforce SSL and turn the Data API off (step 1, points 1 to 3).
+1. **Supabase:** create a project (this one is in Ireland, so `render.yaml` uses Frankfurt), enforce SSL and turn the Data API off (step 1, points 1 to 3).
 2. **Database:** with the local database running, run this and answer its questions. It needs the session pooler address (Connect, Session pooler) and the database password.
 
    ```powershell
