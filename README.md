@@ -2,7 +2,11 @@
 
 The Tribunal evaluates a historical decision from the HBO series *Game of Thrones* (case TRB-JS-001, the judgment of Jon Snow) through four advocate agents and three independent judge agents, each issuing a separate reasoned verdict. The human user keeps the final judgment.
 
-**Current stage: a working local application.** The backend, all four advocates, all three judges and the React frontend are implemented. Starting a run from the frontend is available for local development only. The first real run through it completed on 26 December 2026. Implemented so far:
+**Live site (read-only):** <https://the-tribunal-trb-js-001.onrender.com>. The results need the shared access code, which is not in this repository. The first load can take about a minute.
+
+**Two versions:** in Version 1 the same LLM plays all seven agents; in Version 2 seven different LLMs do. See [docs/TWO_VERSIONS.md](docs/TWO_VERSIONS.md).
+
+**Current stage: a working application, deployed read-only.** The backend, all four advocates, all three judges and the React frontend are implemented. Starting a run from the frontend is available for local development only. The first real run through it completed on 26 December 2026. Implemented so far:
 
 - A FastAPI backend foundation with configuration and a health-check endpoint.
 - A PostgreSQL database layer (SQLAlchemy models and an Alembic migration).
@@ -27,7 +31,7 @@ Not verified:
 - **The accuracy of the agents' output.** The content of the real local run has not been reviewed.
 - **Real failures and retries in the application.** They have been tested only with a mocked provider.
 - **Concurrent live calls.** The only attempt was partly refused by the provider (HTTP 402).
-- **Deployment.** The application has not been deployed. A public read-only deployment is prepared: see `docs/DEPLOYMENT.md`.
+- **Running agents on the live site.** The public site was deployed on 28 December 2026 (Render and Supabase) and is read-only: runs are started locally and then published. See `docs/DEPLOYMENT.md`.
 
 Known limitations:
 

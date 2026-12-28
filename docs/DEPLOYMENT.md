@@ -2,7 +2,7 @@
 
 A Render Static Site (frontend), a Render Web Service (backend) and a Supabase PostgreSQL database. Visitors can read recorded runs. Nobody can start a run or retry an agent: in production those routes do not exist.
 
-**Status: prepared, not deployed.** The settings below were rehearsed on one computer against a local PostgreSQL container with TLS. Render and Supabase themselves have not been tried.
+**Status: deployed on 28 December 2026** at <https://the-tribunal-trb-js-001.onrender.com>, the short way. The home page, both versions' model lists and `/api/health` (database "ok") were checked from outside. The rest of step 6, including the limit on wrong codes, has not been checked on Render.
 
 Keep the database password, the full `DATABASE_URL` and the access code out of the repository, the frontend, chats and screenshots.
 
