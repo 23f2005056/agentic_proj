@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.agents.lineup import DEFAULT_VERSION_2_MODELS, model_for
 from app.agents.registry import ADVOCATE_IDS, JUDGE_IDS
 from app.db.models import ACTIVE_EXECUTION_STATUSES, AgentExecution, AuditEvent, CaseRun
 from app.orchestration.judge_stage import AdvocateArgument, JudgeSetupError, JudgeStage
@@ -120,7 +121,12 @@ def create_judge_attempt(
 
 
 def settle(
-    session: Session, run_id: uuid.UUID, *, judge_stage: JudgeStage, model_id: str
+    session: Session,
+    run_id: uuid.UUID,
+    *,
+    judge_stage: JudgeStage,
+    model_id: str,
+    version_2_models: Mapping[str, str] = DEFAULT_VERSION_2_MODELS,
 ) -> tuple[uuid.UUID, ...]:
     """Apply the settlement rule (§8.2) in the caller's terminal transaction.
 
@@ -149,7 +155,11 @@ def settle(
             created = tuple(
                 create_judge_attempt(
                     session, run_id, judge_id, latest,
-                    judge_stage=judge_stage, model_id=model_id,
+                    judge_stage=judge_stage,
+                    model_id=model_for(
+                        run.tribunal_version, judge_id,
+                        model_id=model_id, version_2_models=version_2_models,
+                    ),
                 ).id
                 for judge_id in JUDGE_IDS
             )

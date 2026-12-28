@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from app.agents.lineup import VERSIONS
 from app.api.access import require_access_code
 from app.api.errors import ApiError, internal_error, not_found, validation_error
 from app.api.routes import parse_run_id
@@ -67,6 +68,9 @@ async def start_run(case_id: str, request: Request) -> JSONResponse:
         issues.append(
             {"field": "Idempotency-Key", "issue": "Must be 1 to 255 printable ASCII characters."}
         )
+    version = request.query_params.get("version", "1")
+    if version not in map(str, VERSIONS):
+        issues.append({"field": "version", "issue": "Must be 1 or 2."})
     if issues:
         raise validation_error(issues)
 
@@ -79,6 +83,7 @@ async def start_run(case_id: str, request: Request) -> JSONResponse:
             normalise_charge_sheet(payload),
             idempotency_key=key,
             daily_limit=request.app.state.settings.tribunal_daily_run_limit,
+            version=int(version),
         )
     except IdempotencyConflictError:
         raise ApiError(
@@ -104,6 +109,7 @@ async def start_run(case_id: str, request: Request) -> JSONResponse:
         {
             "run_id": str(run.run_id),
             "case_id": run.case_id,
+            "tribunal_version": int(version),
             "run_status": run.run_status,
             "created_at": timestamp(run.created_at),
             "poll_url": f"/api/runs/{run.run_id}",
@@ -127,6 +133,7 @@ async def retry_agent(run_id: str, agent_id: str, request: Request) -> JSONRespo
             agent_id,
             judge_stage=orchestrator.judge_stage,
             model_id=orchestrator.model_id,
+            version_2_models=orchestrator.version_2_models,
         )
     except RetryTargetNotFoundError:
         raise not_found() from None

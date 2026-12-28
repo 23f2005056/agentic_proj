@@ -1,4 +1,5 @@
 // Placeholder data in the shape of API_CONTRACT.md section 7. None of it is a real result.
+import type { Version } from "../router";
 import type {
   Agent, AgentIdentity, Attempt, Audit, CaseRecord, ExecutionStatus, RunDetail, RunStatus,
 } from "../api";
@@ -33,6 +34,10 @@ export const caseRecord: CaseRecord = {
   central_questions: ["Urgency", "Necessity"],
   charge_sheet_template: { ...sheet, notes: "" },
   agents: IDENTITIES,
+  versions: [
+    { version: 1, models: Object.fromEntries(IDENTITIES.map((a) => [a.agent_id, "test/model"])) },
+    { version: 2, models: Object.fromEntries(IDENTITIES.map((a) => [a.agent_id, `maker/${a.agent_id}`])) },
+  ],
 };
 
 const VERDICTS: Record<string, "JUSTIFIED" | "NOT JUSTIFIED"> = {
@@ -59,11 +64,11 @@ const ERRORS: Partial<Record<ExecutionStatus, [string, string]>> = {
   INVALID_OUTPUT: ["SCHEMA_VALIDATION_FAILED", "The output failed validation."],
 };
 
-function attempt(id: string, number: number, status: ExecutionStatus): Attempt {
+function attempt(id: string, number: number, status: ExecutionStatus, model: string): Attempt {
   const active = status === "PENDING" || status === "RUNNING";
   return {
     execution_id: `${id}-attempt-${number}`, attempt_number: number, execution_status: status,
-    provider: "openrouter", model_id: "test/model", prompt_version: "1.0.0",
+    provider: "openrouter", model_id: model, prompt_version: "1.0.0",
     started_at: TIME, completed_at: active ? null : TIME,
     validation_status:
       status === "COMPLETED" ? "valid" : status === "INVALID_OUTPUT" ? "invalid" : null,
@@ -77,6 +82,7 @@ export function runDetail(
   status: RunStatus = "COMPLETED",
   attempts: Record<string, ExecutionStatus[]> = {},
   eligible: string[] = [],
+  version: Version = 1,
 ): RunDetail {
   const agents: Agent[] = IDENTITIES.map((identity) => {
     const own = attempts[identity.agent_id] ?? ["COMPLETED"];
@@ -87,12 +93,13 @@ export function runDetail(
       attempt_count: own.length,
       retry_eligible: retry,
       next_attempt_number: retry ? own.length + 1 : null,
-      attempts: own.map((s, index) => attempt(identity.agent_id, index + 1, s)),
+      attempts: own.map((s, index) => attempt(
+        identity.agent_id, index + 1, s, version === 1 ? "test/model" : `maker/${identity.agent_id}`)),
     };
   });
   return {
     run: {
-      run_id: RUN_ID, case_id: "TRB-JS-001", run_status: status,
+      run_id: RUN_ID, case_id: "TRB-JS-001", tribunal_version: version, run_status: status,
       charge_sheet: { ...sheet, notes: null }, retryable_agent_ids: eligible,
       created_at: TIME, updated_at: TIME, completed_at: status === "COMPLETED" ? TIME : null,
     },

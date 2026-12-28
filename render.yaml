@@ -1,0 +1,56 @@
+# Render Blueprint: the public, read-only site. See docs/DEPLOYMENT.md, which explains
+# every value. Render serves both addresses over HTTPS.
+#
+# If Render gives a service another address than the one written here, correct
+# CORS_ORIGINS, VITE_API_BASE_URL and connect-src, then deploy both services again.
+services:
+  - type: web
+    name: the-tribunal-trb-js-001-api
+    runtime: python
+    plan: free
+    region: singapore
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --no-proxy-headers
+    healthCheckPath: /api/cases/TRB-JS-001
+    autoDeployTrigger: "off"
+    numInstances: 1
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: TRIBUNAL_LOCAL_EXECUTION
+        value: "false"
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: LOG_LEVEL
+        value: INFO
+      - key: CORS_ORIGINS
+        value: https://the-tribunal-trb-js-001.onrender.com
+      # Render asks for these two. Never write them in this file.
+      - key: DATABASE_URL
+        sync: false
+      - key: TRIBUNAL_ACCESS_CODE
+        sync: false
+
+  - type: web
+    name: the-tribunal-trb-js-001
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci --include=dev && npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: "off"
+    envVars:
+      - key: VITE_API_BASE_URL
+        value: https://the-tribunal-trb-js-001-api.onrender.com
+      - key: NODE_VERSION
+        value: 26.13.1
+    headers:
+      - path: /*
+        name: Content-Security-Policy
+        value: default-src 'self'; connect-src 'self' https://the-tribunal-trb-js-001-api.onrender.com; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: no-referrer

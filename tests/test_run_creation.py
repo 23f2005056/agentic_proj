@@ -95,7 +95,8 @@ def test_a_created_run_is_durable_and_audited(factory):
         row = s.get_one(CaseRun, run.run_id)
         assert row.charge_sheet_snapshot == {**SHEET, "notes": notes}
         event = s.scalars(select(AuditEvent)).one()
-        assert (event.event_type, event.event_data) == ("RUN_CREATED", {"case_id": "TRB-JS-001"})
+        assert (event.event_type, event.event_data) == (
+            "RUN_CREATED", {"case_id": "TRB-JS-001", "tribunal_version": 1})
 
 
 def test_replay_returns_the_current_state_even_when_the_quota_is_used(factory):

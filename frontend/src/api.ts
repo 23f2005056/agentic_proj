@@ -1,6 +1,8 @@
 // Types and client for the endpoints of API_CONTRACT.md sections 6 and 7. The backend
 // serves the two POST routes for local execution only, and says so in its health answer.
 
+import type { Version } from "./router";
+
 export type RunStatus =
   | "CREATED" | "ADVOCATES_RUNNING" | "JUDGES_RUNNING"
   | "COMPLETED" | "INCOMPLETE" | "FAILED" | "INTERRUPTED";
@@ -32,6 +34,8 @@ export interface CaseRecord extends ChargeSheet {
   central_questions: string[];
   charge_sheet_template: ChargeSheet;
   agents: AgentIdentity[];
+  /** The model that a new run would use for each agent. */
+  versions: { version: Version; models: Record<string, string> }[];
 }
 
 export interface AdvocateOutput {
@@ -81,6 +85,7 @@ export interface RunDetail {
   run: {
     run_id: string;
     case_id: string;
+    tribunal_version: Version;
     run_status: RunStatus;
     charge_sheet: ChargeSheet;
     retryable_agent_ids: string[];
@@ -94,6 +99,7 @@ export interface RunDetail {
 export interface RunSummary {
   run_id: string;
   case_id: string;
+  tribunal_version: Version;
   run_status: RunStatus;
   created_at: string;
   updated_at: string;
@@ -245,14 +251,19 @@ export function createApi(code: string, onDenied: () => void) {
   };
   const run = (id: string) => `/api/runs/${encodeURIComponent(id)}`;
   return {
-    listRuns: (limit: number, offset: number, signal: AbortSignal) =>
-      guarded<RunList>(`/api/runs?limit=${limit}&offset=${offset}`, signal),
+    /** Runs of one version, or of both. */
+    listRuns: (limit: number, offset: number, signal: AbortSignal, version?: Version) =>
+      guarded<RunList>(
+        `/api/runs?limit=${limit}&offset=${offset}${version ? `&version=${version}` : ""}`, signal,
+      ),
     getRun: (id: string, signal: AbortSignal) => guarded<RunDetail>(run(id), signal),
     getAudit: (id: string, signal: AbortSignal) =>
       guarded<Audit>(`${run(id)}/audit?limit=500`, signal),
     /** Repeating this with the same key returns the same run instead of a second one. */
-    startRun: (sheet: ChargeSheet, idempotencyKey: string, signal: AbortSignal) =>
-      guarded<StartedRun>(`/api/cases/${CASE_ID}/run`, signal, { post: sheet, idempotencyKey }),
+    startRun: (version: Version, sheet: ChargeSheet, idempotencyKey: string, signal: AbortSignal) =>
+      guarded<StartedRun>(`/api/cases/${CASE_ID}/run?version=${version}`, signal, {
+        post: sheet, idempotencyKey,
+      }),
     retryAgent: (id: string, agentId: string, signal: AbortSignal) =>
       guarded<unknown>(`${run(id)}/retry/${encodeURIComponent(agentId)}`, signal, { post: {} }),
   };

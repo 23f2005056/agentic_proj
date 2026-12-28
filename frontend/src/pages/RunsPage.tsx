@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { isRunning, type Api, type CaseRecord, type RunList } from "../api";
-import { ChargeSheetPanel, formatTime, LoadState, Notice, Status } from "../components";
-import { sectionHref, type Section } from "../router";
+import { ChargeSheetPanel, formatTime, LoadState, Notice, Status, VERSIONS } from "../components";
+import { sectionHref, type Section, type Version } from "../router";
 import { useResource, type Resource } from "../useResource";
 import { StartPanel } from "./StartPanel";
 
@@ -15,15 +15,34 @@ const HEADINGS: Record<Section, string> = {
 
 const shouldPoll = (list: RunList) => list.runs.some((run) => isRunning(run.run_status));
 
-export function RunsPage({ api, section, caseRecord, canExecute }: {
+/** Switches between the two versions and stays in the same section. */
+function VersionSwitch({ version, section }: { version: Version; section: Section }) {
+  return (
+    <nav className="versions" aria-label="Version">
+      {([1, 2] as const).map((item) => (
+        <a
+          key={item}
+          href={sectionHref(section, undefined, item)}
+          aria-current={item === version ? "page" : undefined}
+        >
+          <strong>Version {item}: {VERSIONS[item].short}</strong>
+          <span>{VERSIONS[item].long}</span>
+        </a>
+      ))}
+    </nav>
+  );
+}
+
+export function RunsPage({ api, version, section, caseRecord, canExecute }: {
   api: Api;
+  version: Version;
   section: Section;
   caseRecord: Resource<CaseRecord>;
   canExecute: boolean;
 }) {
   const [offset, setOffset] = useState(0);
   const runs = useResource(
-    useCallback((signal: AbortSignal) => api.listRuns(PAGE, offset, signal), [api, offset]),
+    useCallback((signal: AbortSignal) => api.listRuns(PAGE, offset, signal, version), [api, version, offset]),
     shouldPoll,
   );
   const list = runs.data;
@@ -31,6 +50,7 @@ export function RunsPage({ api, section, caseRecord, canExecute }: {
   return (
     <>
       <h1>{HEADINGS[section]}</h1>
+      <VersionSwitch version={version} section={section} />
       {section === "tribunal" && (
         <>
           <LoadState resource={caseRecord} what="the case" />
@@ -42,20 +62,21 @@ export function RunsPage({ api, section, caseRecord, canExecute }: {
           )}
           {!canExecute && (
             <Notice>
-              <strong>Starting a new run is switched off in this version.</strong> You can open
+              <strong>Starting a new run is switched off on this site.</strong> You can open
               any recorded run below.
             </Notice>
           )}
           {/* The newest runs are on the first page, so a run in progress is seen there. */}
           {canExecute && caseRecord.data && offset === 0 && (
-            <StartPanel api={api} caseRecord={caseRecord.data} runs={list?.runs ?? null} />
+            <StartPanel
+              api={api} version={version} caseRecord={caseRecord.data} runs={list?.runs ?? null} />
           )}
         </>
       )}
       <section className="panel" aria-labelledby="runs">
-        <h2 id="runs">Recorded runs</h2>
+        <h2 id="runs">Recorded Version {version} runs</h2>
         <LoadState resource={runs} what="the runs" />
-        {list?.total === 0 && <p>No runs have been recorded yet.</p>}
+        {list?.total === 0 && <p>No Version {version} run has been recorded yet.</p>}
         {list && list.runs.length > 0 && (
           <ul className="runs">
             {list.runs.map((run) => (

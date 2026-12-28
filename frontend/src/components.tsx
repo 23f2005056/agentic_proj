@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { Version } from "./router";
 import {
   ApiFailure,
   type Agent,
@@ -22,6 +23,18 @@ export const sideLabel = (agent: { side?: string; framework?: string }) =>
   agent.side === "defence" ? "Defence"
   : agent.side === "prosecution" ? "Prosecution"
   : (agent.framework ?? "");
+
+/** What sets the two versions apart. Nothing else differs between them. */
+export const VERSIONS: Record<Version, { short: string; long: string }> = {
+  1: { short: "One LLM", long: "The same LLM plays all seven agents." },
+  2: { short: "Seven LLMs", long: "A different LLM plays each of the seven agents." },
+};
+
+/** The model of the latest attempt, or nothing if the agent never started. */
+export function ModelLine({ agent }: { agent: Agent }) {
+  const model = agent.attempts.at(-1)?.model_id;
+  return model ? <p className="quiet model">Played by <code>{model}</code></p> : null;
+}
 
 const MARKS: Record<ExecutionStatus | RunStatus, [mark: string, tone: string]> = {
   PENDING: ["○", "idle"],
@@ -177,7 +190,7 @@ export function NoResult({ agent, auditHref, control }: {
       {agent.retry_eligible && !control.enabled && (
         <p>
           The backend would accept attempt {agent.next_attempt_number} for this agent, but
-          starting agents is switched off in this version.
+          starting agents is switched off on this site.
         </p>
       )}
       {stopped && agent.attempt_count >= 2 && (

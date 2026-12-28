@@ -4,7 +4,7 @@ import { AccessGate } from "./pages/AccessGate";
 import { About, Home } from "./pages/Home";
 import { RunPage } from "./pages/RunPage";
 import { RunsPage } from "./pages/RunsPage";
-import { parseRoute, SECTIONS, sectionHref, useHash, type Section } from "./router";
+import { parseRoute, SECTIONS, sectionHref, useHash, type Section, type Version } from "./router";
 import { useResource } from "./useResource";
 
 export const SECTION_TITLES: Record<Section, string> = {
@@ -38,6 +38,10 @@ export function App() {
   const canExecute = useResource(loadHealth).data?.local_execution === true;
 
   const section = "section" in route ? route.section : undefined;
+  // The menu keeps to the version that was looked at last.
+  const [lastVersion, setLastVersion] = useState<Version>(1);
+  const version = route.page === "runs" ? route.version : lastVersion;
+  useEffect(() => setLastVersion(version), [version]);
   const runId = route.page === "run" ? route.runId : undefined;
   const title =
     section !== undefined ? SECTION_TITLES[section]
@@ -86,6 +90,7 @@ export function App() {
   } else if (route.page === "runs") {
     page = (
       <RunsPage
+        key={route.version} version={route.version}
         api={api} section={route.section} caseRecord={caseRecord} canExecute={canExecute}
       />
     );
@@ -115,7 +120,7 @@ export function App() {
         <nav aria-label="Main">
           {link("#/", "Home", route.page === "home")}
           {SECTIONS.map((item) =>
-            link(sectionHref(item, runId), SECTION_TITLES[item], item === section),
+            link(sectionHref(item, runId, version), SECTION_TITLES[item], item === section),
           )}
           {link("#/about", "About", route.page === "about")}
         </nav>

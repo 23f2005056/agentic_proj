@@ -1,5 +1,5 @@
 import type { AdvocateOutput, Agent, RunDetail } from "../api";
-import { NoResult, resultOf, sideLabel, Status, type RetryControl } from "../components";
+import { ModelLine, NoResult, resultOf, sideLabel, Status, type RetryControl } from "../components";
 import { sectionHref } from "../router";
 
 export function ArgumentsView({ detail, control }: { detail: RunDetail; control: RetryControl }) {
@@ -33,7 +33,10 @@ function Argument({ agent, runId, control }: {
   return (
     <article className="panel" aria-label={agent.name}>
       <header className="card-head">
-        <h3>{agent.name}</h3>
+        <div>
+          <h3>{agent.name}</h3>
+          <ModelLine agent={agent} />
+        </div>
         <Status value={agent.current_status} />
       </header>
       <NoResult agent={agent} auditHref={sectionHref("audit", runId)} control={control} />

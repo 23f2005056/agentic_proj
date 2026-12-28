@@ -60,6 +60,16 @@ footer { color: var(--on-navy-quiet); padding-block: 1.25rem 2.5rem; }
 .question { font-size: 1.35rem; line-height: 1.45; text-wrap: pretty; }
 .lead { max-width: 46rem; color: var(--on-navy-quiet); }
 .quiet { color: var(--on-navy-quiet); }
+.version-cards { display: grid; gap: 1.5rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.version-cards .panel { grid-template-rows: auto auto 1fr auto; }
+.version-cards .button { justify-self: start; }
+.panel .models { list-style: none; padding: 0; }
+.versions { display: grid; gap: 0.75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.versions a { display: grid; gap: 0.15rem; align-content: start; padding: 0.8rem 1.1rem; border: 1px solid var(--on-navy-quiet); border-radius: 3px; }
+.versions a:hover { border-color: var(--gold); }
+.versions a[aria-current] { background: var(--navy-deep); border: 1px solid var(--gold); box-shadow: inset 0 -3px 0 var(--gold); }
+.version-tag { color: var(--gold); }
+.model { font-size: 0.9rem; }
 .crumb { margin-bottom: -1rem; }
 
 .button, button {
@@ -173,7 +183,7 @@ th { color: var(--ink-quiet); border: 0; white-space: nowrap; }
   .judge { grid-row: auto; grid-template-rows: none; }
 }
 @media (max-width: 48rem) {
-  .benches { grid-template-columns: minmax(0, 1fr); }
+  .benches, .version-cards { grid-template-columns: minmax(0, 1fr); }
   .facts > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .agents .facts > div { grid-template-columns: 5rem minmax(0, 1fr); }
 }

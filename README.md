@@ -98,7 +98,9 @@ $env:TRIBUNAL_ACCESS_CODE = "choose-a-code"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend
 ```
 
-In a second window, run `npm install` once and then `npm run dev` in `frontend\`, and open <http://localhost:5173>.
+In a second window, run `npm install` once and then `npm run dev` in `frontend\`, and open <https://localhost:5173>. The certificate is made on this computer, so the browser warns once: choose Advanced, then continue. Plain `http://` does not answer.
+
+Choose **Version 1** (one LLM plays all seven agents) or **Version 2** (seven different LLMs) on the home page. See [docs/TWO_VERSIONS.md](docs/TWO_VERSIONS.md).
 
 - Start the backend without `--reload`: a reload interrupts a run in progress.
 - Only one run can be active. Starting another, or retrying an agent of an older run, is refused with 409 `RUN_ALREADY_ACTIVE` until it has finished.
@@ -106,12 +108,28 @@ In a second window, run `npm install` once and then `npm run dev` in `frontend\`
 - With `ENVIRONMENT=production` the routes are never registered, whatever the flag says. Never set the flag on a server.
 - Do not share either port with other computers, for example with `npm run dev -- --host` or a tunnel: requests that pass through a proxy on this computer can look local. Do not set `FORWARDED_ALLOW_IPS` to `*`.
 
+**If Windows blocks the PostgreSQL driver** (`DLL load failed while importing pq: An Application Control policy has blocked this file`), run the backend in Docker instead and leave Smart App Control on. Once:
+
+```powershell
+docker network create tribunal-local
+docker network connect tribunal-local tribunal-local-db
+docker compose -f compose.local.yaml build backend
+docker compose -f compose.local.yaml run --rm migrate
+```
+
+Each time, instead of the `uvicorn` command. It listens on this computer only and reads the same `.env`:
+
+```powershell
+$env:TRIBUNAL_ACCESS_CODE = "choose-a-code"
+docker compose -f compose.local.yaml up backend
+```
+
 Health check: <http://127.0.0.1:8000/api/health> returns `{"status": "ok", "database": "unavailable"}` while `DATABASE_URL` is not set or the database cannot be reached, and `"database": "ok"` only after a real connection succeeds. The health endpoint works without `DATABASE_URL`. It adds `"local_execution": true` only while local execution is on.
 
 ## Database
 
 - **Deployment database:** PostgreSQL (intended provider: Supabase), accessed with synchronous SQLAlchemy 2.x and Psycopg 3, with schema managed by Alembic. The design is defined in `specification/API_CONTRACT.md` §15 and has three tables: `case_runs`, `agent_executions` and `audit_events`.
-- **Code:** `backend/app/db/models.py` (models and constraints), `backend/app/db/session.py` (lazy engine and session management), `backend/alembic/versions/0001_initial.py` (initial migration).
+- **Code:** `backend/app/db/models.py` (models and constraints), `backend/app/db/session.py` (lazy engine and session management), `backend/alembic/versions/` (migrations: `0001` the tables, `0002` the version of each run).
 - **Startup:** without `DATABASE_URL` the backend starts and makes no connection. With it, startup first marks runs left unfinished by the previous process as `INTERRUPTED`; if that fails, for example because the migrations have not been applied, startup fails. Migrations are never run automatically.
 - **`DATABASE_URL` format:** `postgresql+psycopg://USER:PASSWORD@HOST:PORT/DBNAME`. Put the real value only in your local `.env` (never commit it). Database operations fail with a clear, credential-free error when it is missing or not a `postgresql+psycopg://` URL.
 

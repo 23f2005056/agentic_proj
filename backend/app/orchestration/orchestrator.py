@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Coroutine, Iterable
+from collections.abc import Callable, Coroutine, Iterable, Mapping
 from typing import Any, TypeVar
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -25,8 +25,9 @@ from app.agents.attempts import (
     finish_attempt,
 )
 from app.agents.executor import CompletionClient, execute_advocate_attempt
+from app.agents.lineup import DEFAULT_VERSION_2_MODELS, model_for
 from app.agents.registry import ADVOCATE_IDS, JUDGE_IDS
-from app.db.models import AgentExecution
+from app.db.models import AgentExecution, CaseRun
 from app.orchestration.judge_stage import JudgeStage
 from app.orchestration.lifecycle import RunStateError, change_status, lock_run, settle
 
@@ -55,10 +56,12 @@ class Orchestrator:
         *,
         judge_stage: JudgeStage,
         model_id: str,
+        version_2_models: Mapping[str, str] = DEFAULT_VERSION_2_MODELS,
         max_concurrent: int | None = None,
         guard: Callable[[], None] | None = None,
     ) -> None:
-        """``max_concurrent`` overrides the limit. With 1, agents run in dispatch
+        """``model_id`` plays every agent of a Version 1 run; ``version_2_models`` names
+        one model for each agent of a Version 2 run. ``max_concurrent`` overrides the limit. With 1, agents run in dispatch
         order (the semaphore is first come, first served), which is registry order.
         ``guard`` runs before every provider call and raises if this process may not
         make one; the attempt then fails without a call."""
@@ -69,6 +72,7 @@ class Orchestrator:
         self._client = client
         self.judge_stage = judge_stage
         self.model_id = model_id
+        self.version_2_models = version_2_models
         self._semaphore = asyncio.Semaphore(limit)
         self._guard = guard
         # Strong references: asyncio itself keeps only weak ones.
@@ -194,7 +198,16 @@ class Orchestrator:
         return None
 
     def _settle(self, session: Session, run_id: uuid.UUID) -> tuple[uuid.UUID, ...]:
-        return settle(session, run_id, judge_stage=self.judge_stage, model_id=self.model_id)
+        return settle(
+            session, run_id, judge_stage=self.judge_stage,
+            model_id=self.model_id, version_2_models=self.version_2_models,
+        )
+
+    def _model(self, run: CaseRun, agent_id: str) -> str:
+        return model_for(
+            run.tribunal_version, agent_id,
+            model_id=self.model_id, version_2_models=self.version_2_models,
+        )
 
     def _create_advocate_attempts(self, run_id: uuid.UUID) -> list[tuple[uuid.UUID, str]]:
         with self._session_factory() as session, session.begin():
@@ -202,7 +215,7 @@ class Orchestrator:
             if run is None or run.run_status != "CREATED":
                 raise RunStateError("The run is not CREATED.")
             attempts = [
-                (create_first_attempt(session, run_id, a, model_id=self.model_id).id, a)
+                (create_first_attempt(session, run_id, a, model_id=self._model(run, a)).id, a)
                 for a in ADVOCATE_IDS
             ]
             change_status(session, run, "ADVOCATES_RUNNING")

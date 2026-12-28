@@ -94,9 +94,11 @@ def normalise_charge_sheet(payload: dict[str, Any]) -> dict[str, Any]:
     return {**CANONICAL_CHARGE_SHEET, "notes": payload.get("notes")}
 
 
-def compute_request_hash(charge_sheet: dict[str, Any]) -> str:
+def compute_request_hash(charge_sheet: dict[str, Any], version: int = 1) -> str:
+    """Version 1 keeps the hash it had before there were two versions."""
+    request = charge_sheet if version == 1 else {**charge_sheet, "tribunal_version": version}
     return sha256_text(
-        json.dumps(charge_sheet, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     )
 
 
@@ -106,20 +108,23 @@ def create_run(
     *,
     idempotency_key: str | None,
     daily_limit: int,
+    version: int = 1,
 ) -> RunReference:
     """Create a run, or return the run that already used the key (§5.2).
 
-    ``charge_sheet`` is a normalised, validated charge sheet.
+    ``charge_sheet`` is a normalised, validated charge sheet. The daily limit covers
+    both versions together.
     """
-    request_hash = compute_request_hash(charge_sheet)
+    request_hash = compute_request_hash(charge_sheet, version)
+    args = (session_factory, charge_sheet, request_hash, idempotency_key, daily_limit, version)
     try:
-        return _create(session_factory, charge_sheet, request_hash, idempotency_key, daily_limit)
+        return _create(*args)
     except IntegrityError:
         # Last-line safeguard: the key was inserted without our lock. That
         # transaction rolled back, so repeat the lookup.
         if idempotency_key is None:
             raise
-    return _create(session_factory, charge_sheet, request_hash, idempotency_key, daily_limit)
+    return _create(*args)
 
 
 def _create(
@@ -128,6 +133,7 @@ def _create(
     request_hash: str,
     idempotency_key: str | None,
     daily_limit: int,
+    version: int,
 ) -> RunReference:
     with session_factory() as session, session.begin():
         lock_run_starts(session)
@@ -150,6 +156,7 @@ def _create(
 
         run = CaseRun(
             case_id=charge_sheet["case_id"],
+            tribunal_version=version,
             run_status="CREATED",
             charge_sheet_snapshot=charge_sheet,
             idempotency_key=idempotency_key,
@@ -157,7 +164,7 @@ def _create(
         )
         session.add(run)
         session.flush()
-        add_run_event(session, run.id, "RUN_CREATED", case_id=run.case_id)
+        add_run_event(session, run.id, "RUN_CREATED", case_id=run.case_id, tribunal_version=version)
         return _reference(run, created=True)
 
 

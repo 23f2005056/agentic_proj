@@ -32,7 +32,7 @@ Migrations never run automatically, and the backend does not start until they ha
 $env:ENVIRONMENT = "production"
 $env:DATABASE_URL = Read-Host "Database URL"
 alembic -c backend\alembic.ini upgrade head
-alembic -c backend\alembic.ini current     # expect: 0001 (head)
+alembic -c backend\alembic.ini current     # expect: 0002 (head)
 Remove-Item Env:DATABASE_URL, Env:ENVIRONMENT
 ```
 
@@ -56,6 +56,14 @@ Then use `tribunal_reader.PROJECT_REF` and its password in Render's `DATABASE_UR
 
 - If the database ever holds an unfinished run, startup must mark it as interrupted, which this login cannot do, so the backend does not start.
 - If row level security is on for these tables, this login sees no rows.
+
+## Shortcut for steps 3 and 4: the Blueprint
+
+`render.yaml` holds every setting of steps 3 and 4 except the secrets. It has not been tried on Render yet.
+
+1. In Render: **New, Blueprint**, then choose this repository. Render asks for `DATABASE_URL` and `TRIBUNAL_ACCESS_CODE`.
+2. Open the backend service, **Environment, Secret Files**, and add `supabase-ca.crt`. A Blueprint cannot hold it, so the first deploy fails without it. Deploy again.
+3. If the addresses differ from those in the file, follow step 5. Then do step 6.
 
 ## 3. Backend: Render Web Service
 
@@ -117,7 +125,7 @@ Response headers, for the path `/*`:
 
 Each service needs the other's address, and Render shows it only once the service exists. So create the backend first with the address you expect for the frontend, create the frontend with the backend's real address, then correct `CORS_ORIGINS` and the `Content-Security-Policy` if either address differs.
 
-`CORS_ORIGINS` is the exact origin: `https://`, no path. Separate several with commas. `*` is refused in production.
+`CORS_ORIGINS` is the exact origin: `https://`, no path. The backend refuses `http://` in production, and the frontend build refuses an `http://` backend address. Separate several with commas. `*` is refused in production.
 
 ## 6. Check the deployment
 

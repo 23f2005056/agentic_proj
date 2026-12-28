@@ -1,5 +1,5 @@
 import { isJudge, type Agent, type JudgeOutput, type RunDetail } from "../api";
-import { NoResult, resultOf, sideLabel, Status, type RetryControl } from "../components";
+import { ModelLine, NoResult, resultOf, sideLabel, Status, type RetryControl } from "../components";
 import { sectionHref } from "../router";
 
 // The verdicts stay separate. Do not count, compare or summarise them here.
@@ -30,6 +30,7 @@ function Judgment({ agent, runId, control }: {
       <header>
         <h2>{agent.name}</h2>
         <p className="quiet">{sideLabel(agent)}</p>
+        <ModelLine agent={agent} />
         <Status value={agent.current_status} />
       </header>
       <NoResult agent={agent} auditHref={sectionHref("audit", runId)} control={control} />

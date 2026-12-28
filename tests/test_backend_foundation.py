@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.main import create_app
 
-ORIGIN = "http://localhost:5173"
+ORIGIN = "https://localhost:5173"
 
 
 def make_settings(**overrides) -> Settings:
@@ -79,7 +79,7 @@ def test_defaults():
     assert s.tribunal_model_id == "qwen/qwen4-35b-a3b"
     assert s.tribunal_daily_run_limit == 3
     assert s.tribunal_agent_timeout_seconds == 120
-    assert s.cors_origins == [ORIGIN]
+    assert s.cors_origins == [ORIGIN, "https://127.0.0.1:5173"]
 
 
 def test_env_variables_are_read(monkeypatch):

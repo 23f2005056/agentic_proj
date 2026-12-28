@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiFailure, isRunning, type Api, type CaseRecord, type RunSummary } from "../api";
 import { formatTime, Notice, sideLabel } from "../components";
-import { sectionHref } from "../router";
+import { sectionHref, type Version } from "../router";
 
 function explain(failure: unknown): ReactNode {
   if (!(failure instanceof ApiFailure)) return "Something went wrong in this page.";
@@ -25,8 +25,9 @@ function explain(failure: unknown): ReactNode {
 }
 
 /** Starts a run after a separate confirmation. ``runs`` is null until it is known. */
-export function StartPanel({ api, caseRecord, runs }: {
+export function StartPanel({ api, version, caseRecord, runs }: {
   api: Api;
+  version: Version;
   caseRecord: CaseRecord;
   runs: RunSummary[] | null;
 }) {
@@ -41,6 +42,7 @@ export function StartPanel({ api, caseRecord, runs }: {
     if (key !== null) heading.current?.focus();
   }, [key]);
 
+  const models = caseRecord.versions.find((item) => item.version === version)?.models;
   const active = runs?.find((run) => isRunning(run.run_status));
 
   const start = async () => {
@@ -50,7 +52,7 @@ export function StartPanel({ api, caseRecord, runs }: {
     setBusy(true);
     setProblem(null);
     try {
-      const run = await api.startRun(caseRecord.charge_sheet_template, key, controller.signal);
+      const run = await api.startRun(version, caseRecord.charge_sheet_template, key, controller.signal);
       window.location.hash = sectionHref("tribunal", run.run_id);
     } catch (failure) {
       if (controller.signal.aborted) return;
@@ -71,7 +73,7 @@ export function StartPanel({ api, caseRecord, runs }: {
   if (key === null) {
     return (
       <section className="panel" aria-labelledby="start">
-        <h2 id="start">Start the proceedings</h2>
+        <h2 id="start">Start a Version {version} run</h2>
         {active ? (
           <p>
             A run is already in progress.{" "}
@@ -96,12 +98,15 @@ export function StartPanel({ api, caseRecord, runs }: {
       <p>They run in this order, one at a time:</p>
       <ol className="order">
         {caseRecord.agents.map((agent) => (
-          <li key={agent.agent_id}>{agent.name}, {sideLabel(agent)}</li>
+          <li key={agent.agent_id}>
+            {agent.name}, {sideLabel(agent)}: <code>{models?.[agent.agent_id]}</code>
+          </li>
         ))}
       </ol>
       <p>
         Each agent makes one paid request to the model provider. The judges start only if all
-        four arguments pass validation. The run counts towards the daily limit and cannot be
+        four arguments pass validation. The run counts towards the daily limit, which
+        both versions share, and cannot be
         cancelled here.
       </p>
       <div className="actions">

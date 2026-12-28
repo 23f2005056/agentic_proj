@@ -44,10 +44,11 @@ def health(request: Request) -> dict[str, str | bool]:
 
 
 @router.get("/cases/{case_id}")
-def get_case(case_id: str) -> dict[str, Any]:
+def get_case(case_id: str, request: Request) -> dict[str, Any]:
     if case_id != CASE_ID:
         raise not_found()
-    return case_view()
+    settings = request.app.state.settings
+    return case_view(settings.tribunal_model_id, settings.tribunal_version_2_models)
 
 
 def parse_run_id(run_id: str) -> uuid.UUID:
@@ -63,8 +64,9 @@ def list_runs(
     session: DbSession,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Offset = 0,
+    version: Annotated[int | None, Query(ge=1, le=2)] = None,
 ) -> dict[str, Any]:
-    return run_list_view(session, limit, offset)
+    return run_list_view(session, limit, offset, version)
 
 
 @protected_router.get("/runs/{run_id}")

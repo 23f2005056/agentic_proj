@@ -1,0 +1,45 @@
+# Runs the backend in Docker on this computer, next to the container tribunal-local-db.
+# For Windows computers where Smart App Control blocks the PostgreSQL driver, which
+# then does not load in Python on Windows. Never use this file on a server.
+name: tribunal-local
+
+x-backend: &backend
+  build: {context: ./backend, dockerfile: Dockerfile.local}
+  image: tribunal-local-backend
+  init: true
+  volumes:
+    - ./backend:/app/backend:ro
+    - ./.env:/app/.env:ro  # read by the application, as on Windows
+  environment: &environment
+    ENVIRONMENT: development
+    DATABASE_URL: postgresql+psycopg://postgres:local-only@tribunal-local-db:5432/postgres
+
+services:
+  backend:
+    <<: *backend
+    # This computer only. The backend accepts a start or retry only from a loopback
+    # address, and Docker replaces the caller's address with its own. socat hands the
+    # request on inside the container, so the 127.0.0.1 here is what keeps others out.
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      <<: *environment
+      TRIBUNAL_LOCAL_EXECUTION: "true"
+      # Reasoning models can need more than the default 120 seconds for one answer.
+      TRIBUNAL_AGENT_TIMEOUT_SECONDS: "300"
+      # Without a value: taken from the PowerShell window if it is set there.
+      TRIBUNAL_ACCESS_CODE:
+      TRIBUNAL_VERSION_2_MODELS:
+    command:
+      - sh
+      - -c
+      - >-
+        socat TCP-LISTEN:8000,fork,reuseaddr TCP:127.0.0.1:8001 &
+        exec uvicorn app.main:app --host 127.0.0.1 --port 8001 --no-proxy-headers
+
+  migrate:
+    <<: *backend
+    profiles: [migrate]
+    command: alembic upgrade head
+
+networks:
+  default: {name: tribunal-local, external: true}

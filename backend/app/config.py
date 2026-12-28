@@ -15,6 +15,8 @@ from typing import Annotated, Literal
 from pydantic import PositiveInt, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.agents.lineup import DEFAULT_VERSION_2_MODELS, complete_lineup
+
 # backend/app/config.py -> repository root is three levels up from this file.
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = REPO_ROOT / ".env"
@@ -38,7 +40,10 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     tribunal_access_code: SecretStr | None = None
 
+    # Version 1: this model plays all seven agents.
     tribunal_model_id: str = "qwen/qwen4-35b-a3b"
+    # Version 2: JSON object, agent id to model id. Agents left out keep their default.
+    tribunal_version_2_models: dict[str, str] = dict(DEFAULT_VERSION_2_MODELS)
     tribunal_daily_run_limit: PositiveInt = 3
     tribunal_agent_timeout_seconds: PositiveInt = 120
 
@@ -48,8 +53,10 @@ class Settings(BaseSettings):
     # Set to "true" by Render itself on every service. Never set it by hand.
     render: bool = False
 
-    # JSON list (e.g. ["http://localhost:5173"]) or comma-separated string.
-    cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
+    # JSON list (e.g. ["https://localhost:5173"]) or comma-separated string.
+    cors_origins: Annotated[list[str], NoDecode] = [
+        "https://localhost:5173", "https://127.0.0.1:5173"
+    ]
 
     @field_validator(
         "openrouter_api_key", "database_url", "tribunal_access_code", mode="before"
@@ -67,6 +74,11 @@ class Settings(BaseSettings):
             value = value.strip()
             return value.upper() if info.field_name == "log_level" else value.lower()
         return value
+
+    @field_validator("tribunal_version_2_models")
+    @classmethod
+    def _seven_different_models(cls, value: dict[str, str]) -> dict[str, str]:
+        return complete_lineup(value)
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -88,6 +100,14 @@ class Settings(BaseSettings):
     def _no_wildcard_cors_in_production(self) -> "Settings":
         if self.environment == "production" and "*" in self.cors_origins:
             raise ValueError("CORS_ORIGINS must not contain a wildcard in production")
+        return self
+
+    @model_validator(mode="after")
+    def _https_only_in_production(self) -> "Settings":
+        # The access code travels in a header, so the site must not be plain HTTP.
+        if self.environment == "production" and "cors_origins" in self.model_fields_set:
+            if not all(origin.startswith("https://") for origin in self.cors_origins):
+                raise ValueError("CORS_ORIGINS must use https:// in production")
         return self
 
     @model_validator(mode="after")

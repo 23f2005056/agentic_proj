@@ -8,7 +8,7 @@ stay in the database (§15.4).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -52,7 +52,9 @@ def _identity(agent: AdvocateDefinition | JudgeIdentity) -> dict[str, str]:
     return identity
 
 
-def case_view() -> dict[str, Any]:
+def case_view(model_id: str, version_2_models: Mapping[str, str]) -> dict[str, Any]:
+    """``versions`` names the models that a new run would use. A recorded run keeps
+    the models it used, in its attempts."""
     return {
         "case_id": CANONICAL_CHARGE_SHEET["case_id"],
         "title": CASE_TITLE,
@@ -61,6 +63,10 @@ def case_view() -> dict[str, Any]:
         "central_questions": list(CENTRAL_QUESTIONS),
         "charge_sheet_template": {**CANONICAL_CHARGE_SHEET, "notes": ""},
         "agents": [_identity(agent) for agent in ALL_AGENTS],
+        "versions": [
+            {"version": 1, "models": {agent.agent_id: model_id for agent in ALL_AGENTS}},
+            {"version": 2, "models": dict(version_2_models)},
+        ],
     }
 
 
@@ -80,10 +86,14 @@ def _load_attempts(session: Session, run_id: uuid.UUID) -> list[AgentExecution]:
     return sorted(rows, key=lambda row: (_ORDER[row.agent_id], row.attempt_number))
 
 
-def run_list_view(session: Session, limit: int, offset: int) -> dict[str, Any]:
+def run_list_view(
+    session: Session, limit: int, offset: int, version: int | None = None
+) -> dict[str, Any]:
     _use_one_snapshot(session)
+    wanted = () if version is None else (CaseRun.tribunal_version == version,)
     runs = session.scalars(
         select(CaseRun)
+        .where(*wanted)
         .order_by(CaseRun.created_at.desc(), CaseRun.id.desc())
         .limit(limit)
         .offset(offset)
@@ -101,6 +111,7 @@ def run_list_view(session: Session, limit: int, offset: int) -> dict[str, Any]:
             {
                 "run_id": str(run.id),
                 "case_id": run.case_id,
+                "tribunal_version": run.tribunal_version,
                 "run_status": run.run_status,
                 "created_at": timestamp(run.created_at),
                 "updated_at": timestamp(run.updated_at),
@@ -109,7 +120,7 @@ def run_list_view(session: Session, limit: int, offset: int) -> dict[str, Any]:
             }
             for run in runs
         ],
-        "total": session.scalar(select(func.count()).select_from(CaseRun)),
+        "total": session.scalar(select(func.count()).select_from(CaseRun).where(*wanted)),
         "limit": limit,
         "offset": offset,
     }
@@ -151,6 +162,7 @@ def run_view(session: Session, run_id: uuid.UUID) -> dict[str, Any] | None:
         "run": {
             "run_id": str(run.id),
             "case_id": run.case_id,
+            "tribunal_version": run.tribunal_version,
             "run_status": run.run_status,
             "charge_sheet": run.charge_sheet_snapshot,
             "retryable_agent_ids": [a["agent_id"] for a in agents if a["retry_eligible"]],
@@ -192,6 +204,7 @@ def audit_view(
     )
     return {
         "run_id": str(run.id),
+        "tribunal_version": run.tribunal_version,
         "run_status": run.run_status,
         "charge_sheet": run.charge_sheet_snapshot,
         "events": [

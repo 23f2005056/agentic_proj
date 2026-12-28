@@ -114,6 +114,7 @@ def create_app(
                         client,
                         judge_stage=judge_stage,
                         model_id=settings.tribunal_model_id,
+                        version_2_models=settings.tribunal_version_2_models,
                         max_concurrent=LOCAL_MAX_CONCURRENT if local_execution else None,
                         guard=lock.ensure_held if lock is not None else None,
                     )

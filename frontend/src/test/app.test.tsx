@@ -92,7 +92,7 @@ test("the case can be read without an access code", async () => {
 
 test("a user can go from the home page to a run and its judgments", async () => {
   render(<App />);
-  await userEvent.click(screen.getByRole("link", { name: "Enter the Tribunal" }));
+  await userEvent.click(screen.getByRole("link", { name: "Enter the Tribunal: Version 1" }));
   await screen.findByLabelText("Access code");
   await enterCode();
   expect(await screen.findByText(/Starting a new run is switched off/)).toBeInTheDocument();
@@ -105,6 +105,67 @@ test("a user can go from the home page to a run and its judgments", async () => 
 
 test("an unknown address says so", () => {
   window.location.hash = "#/nothing/here";
+  render(<App />);
+  expect(screen.getByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();
+});
+
+// ---- the two versions ----
+
+test("the home page offers both versions and names their models", async () => {
+  render(<App />);
+  const one = within(await screen.findByRole("article", { name: "Version 1" }));
+  const two = within(screen.getByRole("article", { name: "Version 2" }));
+  await waitFor(() => expect(one.getAllByRole("listitem")).toHaveLength(1));
+  expect(two.getAllByRole("listitem")).toHaveLength(7);
+  expect(two.getByRole("link")).toHaveAttribute("href", "#/v2/tribunal");
+});
+
+test("each version lists its own runs, and the menu keeps to the chosen one", async () => {
+  window.location.hash = "#/v2/tribunal";
+  render(<App />);
+  await enterCode();
+  await screen.findByRole("heading", { name: "Recorded Version 2 runs" });
+  const lists = () => calls.filter((call) => call.url.startsWith("/api/runs?")).map((call) => call.url);
+  expect(lists().at(-1)).toBe("/api/runs?limit=20&offset=0&version=2");
+  await userEvent.click(screen.getByRole("link", { name: "Judgments" }));
+  await screen.findByRole("heading", { level: 1, name: "Judgments: choose a run" });
+  expect(window.location.hash).toBe("#/v2/judgments");
+  await userEvent.click(screen.getByRole("link", { name: /^Version 1: One LLM/ }));
+  await screen.findByRole("heading", { name: "Recorded Version 1 runs" });
+  expect(window.location.hash).toBe("#/v1/judgments");
+  expect(lists().at(-1)).toBe("/api/runs?limit=20&offset=0&version=1");
+});
+
+test.each([["arguments", "Advocate arguments", 4], ["judgments", "Three separate judgments", 3]] as const)(
+  "a Version 2 run shows a different model on each card: %s", async (section, heading, count) => {
+    detail = runDetail("COMPLETED", {}, [], 2);
+    const { container } = await open(section, heading);
+    expect(screen.getByText("Version 2: Seven LLMs")).toBeInTheDocument();
+    const models = [...container.querySelectorAll(".model code")].map((node) => node.textContent);
+    expect(new Set(models).size).toBe(count);
+    expect(models).toHaveLength(count);
+    expect(screen.getByRole("link", { name: "All Version 2 runs" })).toHaveAttribute(
+      "href", `#/v2/${section}`);
+  });
+
+test("starting Version 2 names seven models and asks for Version 2", async () => {
+  health = { local_execution: true };
+  window.location.hash = "#/v2/tribunal";
+  render(<App />);
+  await enterCode();
+  const button = await screen.findByRole("button", { name: "Start Tribunal" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const panel = within(screen.getByRole("region", { name: "Run all seven agents?" }));
+  for (const { agent_id } of IDENTITIES) expect(panel.getByText(`maker/${agent_id}`)).toBeInTheDocument();
+  onPost = started;
+  await userEvent.click(panel.getByRole("button", { name: "Start all seven agents" }));
+  await screen.findByRole("heading", { level: 1, name: "Proceedings" });
+  expect(posts().map((call) => call.url)).toEqual(["/api/cases/TRB-JS-001/run?version=2"]);
+});
+
+test.each(["#/v3/tribunal", "#/v2", "#/v2/about", "#/v1/tribunal/more"])("%s is no page", (hash) => {
+  window.location.hash = hash;
   render(<App />);
   expect(screen.getByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();
 });
@@ -161,7 +222,7 @@ test.each([
   expect(failed.getByText(code)).toBeInTheDocument();
   expect(failed.queryByText(/JUSTIFIED/)).not.toBeInTheDocument();
   expect(failed.queryByRole("button")).not.toBeInTheDocument();
-  expect(failed.getByText(/switched off in this version/)).toBeInTheDocument();
+  expect(failed.getByText(/switched off on this site/)).toBeInTheDocument();
   expect(card("Judge A").getByText("JUSTIFIED")).toBeInTheDocument();
 });
 
@@ -372,7 +433,7 @@ test("a confirmed start sends the official charge sheet once and opens the run",
   await screen.findByRole("heading", { level: 1, name: "Proceedings" });
   expect(await screen.findByText("Working now: Jon Snow.")).toBeInTheDocument();
   expect(posts()).toEqual([{
-    method: "POST", url: "/api/cases/TRB-JS-001/run", code: CODE,
+    method: "POST", url: "/api/cases/TRB-JS-001/run?version=1", code: CODE,
     key: expect.stringMatching(/^[0-9a-f-]{36}$/), body: caseRecord.charge_sheet_template,
   }]);
 });

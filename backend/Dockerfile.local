@@ -1,0 +1,9 @@
+# The backend for local use only: see "Local execution" in the main README.
+# The code is mounted, not copied, so this is rebuilt only when requirements change.
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends socat \
+    && rm -rf /var/lib/apt/lists/*
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app/backend
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt

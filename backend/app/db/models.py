@@ -2,8 +2,7 @@
 
 PostgreSQL is the deployment database. JSON columns are JSONB on PostgreSQL and
 plain JSON elsewhere (SQLite is used only by the automated tests). The Alembic
-migration ``0001_initial`` must stay in step with these definitions; a test
-compares the two.
+migrations must stay in step with these definitions; a test compares the two.
 """
 
 from __future__ import annotations
@@ -85,6 +84,10 @@ class CaseRun(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     case_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # 1: one model plays all seven agents. 2: seven different models.
+    tribunal_version: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default="1"
+    )
     run_status: Mapped[str] = mapped_column(
         Text, nullable=False, default="CREATED", server_default="CREATED"
     )
@@ -104,6 +107,7 @@ class CaseRun(Base):
 
     __table_args__ = (
         CheckConstraint(f"case_id = '{CASE_ID}'", name="case_id"),
+        CheckConstraint("tribunal_version IN (1, 2)", name="tribunal_version"),
         CheckConstraint(_in_list("run_status", RUN_STATUSES), name="run_status"),
         CheckConstraint(
             "(run_status = 'COMPLETED') = (completed_at IS NOT NULL)", name="completed_at"

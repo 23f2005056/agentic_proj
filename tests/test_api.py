@@ -158,9 +158,9 @@ def test_an_unexpected_error_is_a_safe_500_with_cors(caplog):
     client = TestClient(create_app(settings(
         database_url="postgresql+psycopg://someuser:SECRETPW@127.0.0.1:1/db")))
     with caplog.at_level(logging.DEBUG):
-        response = client.get("/api/runs", headers={**AUTH, "Origin": "http://localhost:5173"})
+        response = client.get("/api/runs", headers={**AUTH, "Origin": "https://localhost:5173"})
     error(response, 500, "INTERNAL_ERROR")
-    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert response.headers["access-control-allow-origin"] == "https://localhost:5173"
     for secret in ("SECRETPW", "someuser", CODE):
         assert secret not in response.text + caplog.text
 
@@ -210,7 +210,8 @@ def test_a_completed_run_has_no_combined_verdict(factory):
     body = read_client(factory).get(f"/api/runs/{run_id}", headers=AUTH).json()
     assert set(body) == {"run", "agents"}
     assert set(body["run"]) == {
-        "run_id", "case_id", "run_status", "charge_sheet", "retryable_agent_ids",
+        "run_id", "case_id", "tribunal_version", "run_status", "charge_sheet",
+        "retryable_agent_ids",
         "created_at", "updated_at", "completed_at"}
 
 
@@ -336,7 +337,8 @@ def test_create_poll_and_replay(api):
     body = response.json()
     assert (body["case_id"], body["run_status"]) == ("TRB-JS-001", "CREATED")
     assert body["poll_url"] == f"/api/runs/{body['run_id']}"
-    assert set(body) == {"run_id", "case_id", "run_status", "created_at", "poll_url"}
+    assert set(body) == {
+        "run_id", "case_id", "tribunal_version", "run_status", "created_at", "poll_url"}
     api.idle()
     run = api.get(body["poll_url"], headers=AUTH).json()["run"]
     assert run["run_status"] == "COMPLETED"

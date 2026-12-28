@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiFailure, isJudge, isRunning, type Agent, type Api, type RunDetail, type RunStatus } from "../api";
 import {
-  ChargeSheetPanel, Facts, formatTime, LoadState, NoResult, Notice, resultOf, sideLabel, Status,
+  ChargeSheetPanel, Facts, formatTime, LoadState, ModelLine, NoResult, Notice, resultOf, sideLabel, Status,
+  VERSIONS,
   type RetryControl,
 } from "../components";
 import { sectionHref, type Section } from "../router";
@@ -71,12 +72,21 @@ export function RunPage({ api, runId, section, canExecute }: {
 
   return (
     <>
-      <p className="crumb"><a href={sectionHref(section)}>All runs</a></p>
+      <p className="crumb">
+        {detail
+          ? <a href={sectionHref(section, undefined, detail.run.tribunal_version)}>
+              All Version {detail.run.tribunal_version} runs
+            </a>
+          : <a href="#/">Home</a>}
+      </p>
       <h1>{HEADINGS[section]}</h1>
       <LoadState resource={resource} what="this run" />
       {detail && (
         <>
           <div className="run-bar">
+            <strong className="version-tag">
+              Version {detail.run.tribunal_version}: {VERSIONS[detail.run.tribunal_version].short}
+            </strong>
             <Status value={detail.run.run_status} />
             <span>Started {formatTime(detail.run.created_at)}</span>
             <code>{detail.run.run_id}</code>
@@ -196,6 +206,7 @@ function Stage({ title, summary, agents, control, runId, section }: {
             <div>
               <h3>{agent.name}</h3>
               <p className="quiet">{sideLabel(agent)}</p>
+              <ModelLine agent={agent} />
             </div>
             <Status value={agent.current_status} />
             <Facts
